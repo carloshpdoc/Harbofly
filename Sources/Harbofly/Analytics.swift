@@ -338,6 +338,13 @@ enum Analytics {
         signal("offer_\(action)")
     }
 
+    /// Funil do card de apoio: "shown" | "pix_copied" | "link_opened" |
+    /// "already" | "snoozed". `manual` = aberto pelo rodapé (não pós-limpeza).
+    static func support(_ action: String, manual: Bool) {
+        guard enabled else { return }
+        signal("support_\(action)", parameters: ["source": manual ? "manual" : "post_clean"])
+    }
+
     /// Estado do Docker no scan: "running" | "off" (engine desligado, valor
     /// perdido) | "absent". Alimenta um possível nudge "ligue o Docker".
     static func dockerState(_ state: String) {

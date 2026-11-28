@@ -2357,12 +2357,14 @@ struct ContentView: View {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(Support.pixKey, forType: .string)
+        Analytics.support("pix_copied", manual: manualSupport)
         pixCopied = true
         hasSupported = true // quem copiou o PIX não é mais incomodado
     }
 
     /// "Agora não": adia a próxima pergunta por um intervalo crescente.
     private func snoozeDonate() {
+        Analytics.support("snoozed", manual: manualSupport)
         let days = Prefs.snoozeDays[min(donateSnoozeCount, Prefs.snoozeDays.count - 1)]
         donateSnoozeUntil = Date().timeIntervalSince1970 + days * 86_400
         donateSnoozeCount += 1
@@ -2602,6 +2604,7 @@ struct ContentView: View {
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .onAppear { Analytics.support("shown", manual: manualSupport) }
 
                     Button {
                         copyPix()
@@ -2614,6 +2617,7 @@ struct ContentView: View {
 
                     if let url = URL(string: Support.webURL) {
                         Button {
+                            Analytics.support("link_opened", manual: manualSupport)
                             NSWorkspace.shared.open(url)
                             hasSupported = true
                         } label: {
@@ -2623,7 +2627,10 @@ struct ContentView: View {
                     }
 
                     HStack {
-                        Button(L10n.alreadySupported) { hasSupported = true; showSupport = false; manualSupport = false }
+                        Button(L10n.alreadySupported) {
+                            Analytics.support("already", manual: manualSupport)
+                            hasSupported = true; showSupport = false; manualSupport = false
+                        }
                             .buttonStyle(.plain).foregroundStyle(.secondary)
                         Spacer()
                         Button(L10n.notNow) { snoozeDonate() }
