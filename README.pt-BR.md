@@ -180,3 +180,7 @@ Harbofly/
 ## Auto-update (Sparkle)
 
 O app checa um appcast assinado (EdDSA) e oferece a atualização. Fica **inerte** até as chaves serem configuradas, ver [`SETUP-SPARKLE.md`](SETUP-SPARKLE.md). Quem instala via Homebrew atualiza com `brew upgrade`.
+
+## Licença
+
+[GPL-3.0](LICENSE). Você pode usar, estudar, modificar e redistribuir o Harbofly; qualquer fork distribuído precisa continuar aberto sob a mesma licença.
