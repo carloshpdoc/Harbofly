@@ -1,6 +1,6 @@
 import Foundation
 
-/// Analytics anônimo e **opt-in** via GA4 Measurement Protocol.
+/// Analytics anônimo via GA4 Measurement Protocol, sempre ligado (sem dado pessoal).
 ///
 /// Sem SDK: cada evento é um POST HTTPS pro Google Analytics feito pelo próprio
 /// app (você lê exatamente o que sai, aqui no source). Sem conta, sem login,
@@ -12,10 +12,10 @@ import Foundation
 /// Só nomes de evento, categorias genéricas de cache (DerivedData,
 /// node_modules, Homebrew…) e métricas numéricas agregáveis.
 ///
-/// Opt-in de verdade: sem consentimento, `start()` nunca roda e nenhum request
-/// deixa a máquina. País (via IP, no ingest do GA4), versão e retenção o GA4
-/// calcula do lado dele. Enquanto o `GA4Config` estiver com placeholder, tudo
-/// fica inerte.
+/// Sempre ligado (desde a 1.17): os dados são só de uso, anônimos e auditáveis,
+/// e servem pra evoluir o produto. Exceção: o bundle de demonstração
+/// (`app.harbofly.demo`, usado pra gravar vídeos) nunca envia, pra não poluir
+/// as métricas. Enquanto o `GA4Config` estiver com placeholder, tudo fica inerte.
 enum Analytics {
     private static var started = false
 
@@ -46,36 +46,20 @@ enum Analytics {
         return URL(string: "https://www.google-analytics.com/mp/collect?measurement_id=\(GA4Config.measurementID)&api_secret=\(GA4Config.apiSecret)")
     }
 
-    // MARK: consentimento
+    // MARK: ativação
 
-    /// true depois que o usuário respondeu Sim/Não no first launch.
-    static var choiceMade: Bool {
-        UserDefaults.standard.bool(forKey: Prefs.analyticsChoiceMade)
-    }
-    /// true só se o usuário optou por compartilhar.
+    /// Bundle de demonstração (gravação de vídeos): nunca envia.
+    private static let demoBundleID = "app.harbofly.demo"
+
+    /// Sempre ligado, exceto no bundle de demonstração.
     static var enabled: Bool {
-        UserDefaults.standard.bool(forKey: Prefs.analyticsEnabled)
+        Bundle.main.bundleIdentifier != demoBundleID
     }
 
-    /// Chamado no launch: se o usuário já consentiu, sobe o envio.
-    static func bootstrapIfConsented() {
+    /// Chamado no launch: sobe o envio.
+    static func bootstrap() {
         guard enabled else { return }
         start()
-    }
-
-    /// Usuário aceitou (dialog do first launch ou toggle nas prefs).
-    static func optIn() {
-        let d = UserDefaults.standard
-        d.set(true, forKey: Prefs.analyticsChoiceMade)
-        d.set(true, forKey: Prefs.analyticsEnabled)
-        start()
-    }
-
-    /// Usuário recusou (dialog) ou desligou o toggle. Nada é enviado.
-    static func optOut() {
-        let d = UserDefaults.standard
-        d.set(true, forKey: Prefs.analyticsChoiceMade)
-        d.set(false, forKey: Prefs.analyticsEnabled)
     }
 
     private static func start() {

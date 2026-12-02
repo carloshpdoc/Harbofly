@@ -10,7 +10,7 @@ App de barra de menu pro macOS que **descobre sozinho** o que está ocupando seu
 
 Nasceu de uma dor real: um Mac de dev iOS/Android acumula dezenas de GB em build artifacts e caches (`build/`, `.build/`, `node_modules/`, `DerivedData`, caches de SPM/Homebrew/Yarn/pip…) que ninguém lembra de limpar. O Harbofly varre esses lugares automaticamente, mostra quanto dá pra recuperar e organiza por nível de risco, e, por padrão, **manda tudo pra Lixeira** (dá pra restaurar).
 
-Grátis · Open source · Notarizado pela Apple · Foco em privacidade (analytics anônimo, opt-in).
+Grátis · Open source · Notarizado pela Apple · Foco em privacidade (analytics anônimo, sem conta, sem dado pessoal).
 
 <p align="center">
   <img src="Assets/demo.gif" width="440" alt="Harbofly selecionando todos os itens seguros e liberando 85 GB em um clique" />
@@ -96,7 +96,7 @@ Instalou pelo DMG? Rode `/Applications/Harbofly.app/Contents/MacOS/Harbofly scan
 Como é uma ferramenta que apaga arquivo, ela foi feita pra ser confiável:
 
 - **Padrão = Lixeira** (restaurável); nada perigoso vem pré-selecionado; confirmação antes de qualquer exclusão.
-- **Open source de ponta a ponta**: dá pra auditar exatamente o que sai da sua máquina. O analytics é **opt-in e desligado por padrão**; quando ligado, envia só estatísticas de uso anônimas e agregadas (eventos, GB recuperados, categorias de cache, mais infos não-identificáveis do device: modelo do Mac, versão do macOS, idioma, país e tema) — nunca e-mail, IP, nome, caminhos ou nomes de projeto. Dá pra ligar/desligar quando quiser nas preferências.
+- **Open source de ponta a ponta**: dá pra auditar exatamente o que sai da sua máquina. O Harbofly envia só estatísticas de uso anônimas e agregadas (eventos, GB recuperados, categorias de cache, mais infos não-identificáveis do device: modelo do Mac, versão do macOS, idioma, país e tema) pra aprender o que melhorar — nunca e-mail, IP, nome, caminhos ou nomes de projeto. Sem conta, sem login. O que sai está todo em `Sources/Harbofly/Analytics.swift`.
 - **Assinado com Developer ID + notarizado** pela Apple; **build provenance (SLSA)** em cada release, verificável com `gh attestation verify Harbofly.dmg --repo carloshpdoc/Harbofly`.
 
 ## O que ele varre

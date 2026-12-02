@@ -54,8 +54,6 @@ struct L {
     }
 
     // MARK: comum
-    var yes: String { s("Sim", "Yes", es: "Sí", fr: "Oui", de: "Ja", zh: "是", ko: "예") }
-    var no: String { s("Não", "No", es: "No", fr: "Non", de: "Nein", zh: "否", ko: "아니오") }
     var cancel: String { s("Cancelar", "Cancel", es: "Cancelar", fr: "Annuler", de: "Abbrechen", zh: "取消", ko: "취소") }
     var close: String { s("Fechar", "Close", es: "Cerrar", fr: "Fermer", de: "Schließen", zh: "关闭", ko: "닫기") }
     var quit: String { s("Sair", "Quit", es: "Salir", fr: "Quitter", de: "Beenden", zh: "退出", ko: "종료") }
@@ -220,11 +218,6 @@ struct L {
           zh: "仅剩 \(pct)% 可用（\(free)）。打开 \(AppInfo.name) 释放空间。", ko: "\(pct)%만 남았습니다(\(free)). \(AppInfo.name)을(를) 열어 공간을 확보하세요.")
     }
 
-    // MARK: opt-in de analytics
-    var analyticsTitle: String { s("Ajude a melhorar o \(AppInfo.name)", "Help improve \(AppInfo.name)", es: "Ayuda a mejorar \(AppInfo.name)", fr: "Aidez à améliorer \(AppInfo.name)", de: "Hilf mit, \(AppInfo.name) zu verbessern", zh: "帮助改进 \(AppInfo.name)", ko: "\(AppInfo.name) 개선에 참여하기") }
-    var analyticsSubtitle: String { s("Pra aprender o que melhorar pra você — nunca pra te rastrear.", "To learn what to improve for you — never to track you.", es: "Para aprender qué mejorar para ti — nunca para rastrearte.", fr: "Pour apprendre quoi améliorer pour vous — jamais pour vous pister.", de: "Um zu lernen, was wir für dich verbessern können — nie um dich zu tracken.", zh: "用于了解该为你改进什么——绝不用于追踪你。", ko: "당신을 위해 무엇을 개선할지 알기 위해서일 뿐, 절대 추적하지 않습니다.") }
-    var analyticsDetail: String { s("Só eventos, tamanhos e categorias genéricas de cache (DerivedData, node_modules…), com modelo do Mac, versão do macOS, idioma, país e tema. Nunca nome, arquivo, caminho, projeto ou IP. Open source e auditável.", "Only events, sizes and generic cache categories (DerivedData, node_modules…), plus Mac model, macOS version, language, country and theme. Never a name, file, path, project or IP. Open source and auditable.", es: "Solo eventos, tamaños y categorías genéricas de caché (DerivedData, node_modules…), con el modelo del Mac, la versión de macOS, el idioma, el país y el tema. Nunca un nombre, archivo, ruta, proyecto ni IP. Open source y auditable.", fr: "Uniquement des événements, tailles et catégories génériques de cache (DerivedData, node_modules…), avec le modèle du Mac, la version de macOS, la langue, le pays et le thème. Jamais de nom, fichier, chemin, projet ni IP. Open source et auditable.", de: "Nur Ereignisse, Größen und generische Cache-Kategorien (DerivedData, node_modules…), dazu Mac-Modell, macOS-Version, Sprache, Land und Design. Nie Name, Datei, Pfad, Projekt oder IP. Open Source und prüfbar.", zh: "仅包含事件、大小和通用缓存类别（DerivedData、node_modules…），以及 Mac 型号、macOS 版本、语言、国家/地区和主题。绝不含名称、文件、路径、项目或 IP。开源可审计。", ko: "이벤트, 크기, 일반적인 캐시 종류(DerivedData, node_modules…)와 Mac 모델, macOS 버전, 언어, 국가, 테마만 수집합니다. 이름, 파일, 경로, 프로젝트, IP는 절대 수집하지 않습니다. 오픈 소스이며 감사 가능합니다.") }
-
     // MARK: confirmação de exclusão
     func confirmTitle(count: Int, size: String) -> String {
         let items = count == 1
@@ -316,7 +309,6 @@ struct L {
     func deleteWithSize(_ size: String) -> String { s("Excluir (\(size))", "Delete (\(size))", es: "Eliminar (\(size))", fr: "Supprimer (\(size))", de: "Löschen (\(size))", zh: "删除（\(size)）", ko: "삭제 (\(size))") }
     func updatedAt(_ time: String) -> String { s("Atualizado \(time)", "Updated \(time)", es: "Actualizado \(time)", fr: "Mis à jour à \(time)", de: "Aktualisiert \(time)", zh: "更新于 \(time)", ko: "업데이트: \(time)") }
     var notifyBelow: String { s("Avisar quando o disco livre cair abaixo de", "Warn when free disk drops below", es: "Avisar cuando el espacio libre baje de", fr: "Prévenir si l'espace libre passe sous", de: "Warnen bei freiem Speicher unter", zh: "当可用空间低于此值时提醒", ko: "여유 공간이 다음 값 아래로 떨어지면 알림") }
-    var shareAnonToggle: String { s("Compartilhar dados de uso anônimos", "Share anonymous usage data", es: "Compartir datos de uso anónimos", fr: "Partager des données d'utilisation anonymes", de: "Anonyme Nutzungsdaten teilen", zh: "分享匿名使用数据", ko: "익명 사용 데이터 공유") }
     var autoUpdateToggle: String { s("Buscar atualizações automaticamente", "Check for updates automatically", es: "Buscar actualizaciones automáticamente", fr: "Rechercher les mises à jour automatiquement", de: "Automatisch nach Updates suchen", zh: "自动检查更新", ko: "자동으로 업데이트 확인") }
 
     // MARK: auto-clean

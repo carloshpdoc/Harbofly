@@ -10,7 +10,7 @@ A macOS menu-bar app that **finds on its own** what's eating your disk and lets 
 
 It was born from a real pain: an iOS/Android dev Mac piles up tens of GB of build artifacts and caches (`build/`, `.build/`, `node_modules/`, `DerivedData`, SPM/Homebrew/Yarn/pip caches…) that nobody remembers to clean. Harbofly scans those places automatically, shows how much you can recover, and groups everything by risk level, and, by default, **sends it all to the Trash** (so you can restore it).
 
-Free · Open source · Apple-notarized · Privacy-first (opt-in, anonymous analytics).
+Free · Open source · Apple-notarized · Privacy-first (anonymous analytics, no account, no personal data).
 
 <p align="center">
   <img src="Assets/demo.gif" width="440" alt="Harbofly selecting all safe items and freeing 85 GB in one click" />
@@ -104,7 +104,7 @@ install per agent.
 Since it's a tool that deletes files, it's built to be trustworthy:
 
 - **Default = Trash** (restorable); nothing risky is pre-selected; confirmation before any deletion.
-- **Open source end to end**: you can audit exactly what leaves your machine. Analytics is **opt-in and off by default**; when on, it sends only anonymous, aggregate usage stats (events, GB recovered, cache categories, plus non-identifying device info: Mac model, macOS version, language, country and theme) — never your email, IP, name, paths, or project names. Toggle it anytime in preferences.
+- **Open source end to end**: you can audit exactly what leaves your machine. Harbofly sends only anonymous, aggregate usage stats (events, GB recovered, cache categories, plus non-identifying device info: Mac model, macOS version, language, country and theme) to learn what to improve — never your email, IP, name, paths, or project names. No account, no login. See exactly what is sent in `Sources/Harbofly/Analytics.swift`.
 - **Signed with a Developer ID + notarized** by Apple; **build provenance (SLSA)** on every release, verifiable with `gh attestation verify Harbofly.dmg --repo carloshpdoc/Harbofly`.
 
 ## What it scans

@@ -69,9 +69,7 @@ enum Prefs {
     static let donateSnoozeCount = "donateSnoozeCount"
     /// Dias de snooze por vez que o usuário clica "agora não" (crescente).
     static let snoozeDays: [Double] = [7, 30, 90, 180]
-    // Analytics opt-in (ver Analytics.swift).
-    static let analyticsChoiceMade = "analyticsChoiceMade"
-    static let analyticsEnabled = "analyticsEnabled"
+    // Analytics (ver Analytics.swift).
     static let firstLaunchSent = "analyticsFirstLaunchSent"
     static let firstScanSent = "analyticsFirstScanSent"
     // Idioma da UI: "system" (default) ou um código suportado — "pt", "en",
@@ -483,7 +481,7 @@ final class DiskScanner: ObservableObject {
             // Detecção de crescimento: diffa a paisagem atual contra o snapshot
             // e grava o novo. Fora do collectAll pra não pesar no modo CLI.
             let growth = self.growthAlerts(from: found)
-            // Telemetria de "paisagem" (só com opt-in). Docker é por scan (barato,
+            // Telemetria de "paisagem". Docker é por scan (barato,
             // já probado); ecossistemas + caches não reconhecidos rodam 1x por
             // execução do app pra não pagar o sizing de ~/Library/Caches todo scan.
             if Analytics.enabled {
@@ -2206,8 +2204,6 @@ struct ContentView: View {
     @AppStorage(Prefs.autoCleanLastCleanTs) private var autoCleanLastCleanTs = 0.0
     @AppStorage(Prefs.autoCleanLastBytes) private var autoCleanLastBytes = 0.0
     @AppStorage(Prefs.autoCleanLastCount) private var autoCleanLastCount = 0
-    @AppStorage(Prefs.analyticsChoiceMade) private var analyticsChoiceMade = false
-    @AppStorage(Prefs.analyticsEnabled) private var analyticsEnabled = false
     @AppStorage(Prefs.manualCleanCount) private var manualCleanCount = 0
     @AppStorage(Prefs.autoOfferSnoozeUntil) private var autoOfferSnoozeUntil = 0.0
     @AppStorage(Prefs.autoOfferSnoozeCount) private var autoOfferSnoozeCount = 0
@@ -2287,10 +2283,9 @@ struct ContentView: View {
                 }
             }
             .padding(12)
-            .disabled(confirming || showSupport || showFeedback || showAutoOffer || !analyticsChoiceMade)
+            .disabled(confirming || showSupport || showFeedback || showAutoOffer)
 
-            if !analyticsChoiceMade { analyticsOptInOverlay }
-            else if confirming { confirmOverlay }
+            if confirming { confirmOverlay }
             if showAutoOffer { autoCleanOfferOverlay }
             if showSupport { supportOverlay }
             if showFeedback { feedbackOverlay }
@@ -2454,43 +2449,6 @@ struct ContentView: View {
                 .frame(width: 320)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
                 .shadow(radius: 24)
-        }
-    }
-
-    /// First launch: pergunta de consentimento no estilo Apple.
-    private var analyticsOptInOverlay: some View {
-        overlayCard {
-            VStack(spacing: 14) {
-                Image(systemName: "chart.bar.xaxis")
-                    .font(.system(size: 40)).foregroundStyle(.tint)
-                Text(L10n.analyticsTitle)
-                    .font(.headline).multilineTextAlignment(.center)
-                Text(L10n.analyticsSubtitle)
-                    .font(.callout).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                Text(L10n.analyticsDetail)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Button {
-                    Analytics.optIn()
-                    analyticsEnabled = true
-                    analyticsChoiceMade = true
-                } label: {
-                    Text(L10n.yes).frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button {
-                    Analytics.optOut()
-                    analyticsEnabled = false
-                    analyticsChoiceMade = true
-                } label: {
-                    Text(L10n.no).frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-            }
         }
     }
 
@@ -3541,17 +3499,6 @@ struct ContentView: View {
             }
             if autoCleanEnabled { autoCleanConfig }
             HStack {
-                Toggle(L10n.shareAnonToggle, isOn: Binding(
-                    get: { analyticsEnabled },
-                    set: { on in
-                        if on { Analytics.optIn() } else { Analytics.optOut() }
-                        analyticsEnabled = on
-                    }
-                ))
-                .toggleStyle(.checkbox)
-                Spacer()
-            }
-            HStack {
                 Text(L10n.languageLabel)
                 Picker("", selection: $language) {
                     Text(L10n.langSystem).tag("system")
@@ -3666,7 +3613,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         NSApp.setActivationPolicy(.accessory) // menu bar only, sem dock
         UNUserNotificationCenter.current().delegate = self
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-        Analytics.bootstrapIfConsented()
+        Analytics.bootstrap()
 
         // Launch manual (Finder/Launchpad/Spotlight): abre a janela no desktop,
         // porque o ícone na barra de menu pode estar escondido/lotado.
