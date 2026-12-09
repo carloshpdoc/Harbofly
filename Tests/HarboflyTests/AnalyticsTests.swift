@@ -85,3 +85,17 @@ final class AnalyticsProductTests: XCTestCase {
         XCTAssertEqual(Analytics.percentBucket(0.1), "10pct")
     }
 }
+
+final class CLIAnalyticsTests: XCTestCase {
+    func testCLIOptOutConvention() {
+        XCTAssertTrue(Analytics.cliOptedOut(["DO_NOT_TRACK": "1"]))
+        XCTAssertTrue(Analytics.cliOptedOut(["HARBOFLY_NO_ANALYTICS": "true"]))
+        XCTAssertFalse(Analytics.cliOptedOut(["DO_NOT_TRACK": "0"]))
+        XCTAssertFalse(Analytics.cliOptedOut([:]))
+    }
+    func testCanonicalNamesHaveNoArguments() {
+        XCTAssertEqual(CLI.canonicalName("duplicates"), "dups")
+        XCTAssertEqual(CLI.canonicalName("disks"), "volumes")
+        XCTAssertEqual(CLI.canonicalName("-h"), "help")
+    }
+}

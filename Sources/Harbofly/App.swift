@@ -28,6 +28,8 @@ enum AppInfo {
     }()
     static var version: String { bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev" }
     static var build: String { bundle.infoDictionary?["CFBundleVersion"] as? String ?? "0" }
+    /// Bundle id real (resolve o symlink do CLI também).
+    static var bundleID: String? { bundle.bundleIdentifier }
 }
 
 /// Apoio (tip jar).
@@ -4117,10 +4119,12 @@ final class Updater: ObservableObject {
     @Published private(set) var isAvailable = false
     @Published var autoCheck = false
     private let controller: SPUStandardUpdaterController?
+    /// Delegate só de analytics (o Sparkle guarda referência fraca).
+    private let delegate = UpdateAnalytics()
 
     init() {
         if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
-            let c = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+            let c = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: delegate, userDriverDelegate: nil)
             controller = c
             isAvailable = true
             autoCheck = c.updater.automaticallyChecksForUpdates
@@ -4171,6 +4175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             DispatchQueue.main.async { Analytics.notificationPermission(granted: granted) }
         }
         Analytics.bootstrap()
+        HealthMonitor.shared.start()
         // Marca "rodando": se ainda estiver lá no próximo launch, o app não
         // fechou normalmente (travou, foi forçado a sair, Mac desligou).
         let d = UserDefaults.standard
@@ -4306,7 +4311,9 @@ enum Main {
         if let cmd = args.first,
            ["scan", "clean", "dups", "duplicates", "volumes", "disks", "index", "compare", "processes",
             "help", "--help", "-h", "version", "--version"].contains(cmd) {
-            exit(CLI.run(args))
+            let code = CLI.run(args)
+            Analytics.cliRun(command: CLI.canonicalName(cmd), exitCode: code)
+            exit(code)
         }
         HarboflyApp.main()
     }

@@ -61,7 +61,36 @@ enum Analytics {
     /// Canal: produção só no bundle oficial. O bundle de teste e builds locais
     /// mandam pra mesma propriedade, mas marcados (filtrar `env = prod`).
     static let productionBundleID = "app.harbofly"
-    static var env: String { Bundle.main.bundleIdentifier == productionBundleID ? "prod" : "dev" }
+    static var env: String {
+        let prod = AppInfo.bundleID == productionBundleID
+        if isCLI { return prod ? "cli" : "cli_dev" }
+        return prod ? "prod" : "dev"
+    }
+    private static var isCLI = false
+
+    /// CLI: 1 evento por comando (`cli_run`), sem caminhos nem argumentos.
+    /// Respeita a convenção de CLI: DO_NOT_TRACK=1 ou HARBOFLY_NO_ANALYTICS=1.
+    static func cliRun(command: String, exitCode: Int32,
+                       environment: [String: String] = ProcessInfo.processInfo.environment) {
+        guard enabled, !cliOptedOut(environment) else { return }
+        isCLI = true
+        started = true
+        sessionID = String(Int(Date().timeIntervalSince1970))
+        guard configured else { return }
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        userProps = ["app_version": ["value": AppInfo.version], "channel": ["value": "cli"],
+                     "os_version": ["value": "\(os.majorVersion).\(os.minorVersion)"]]
+        signal("cli_run", parameters: ["name": command, "state": exitCode == 0 ? "ok" : "exit_\(exitCode)"],
+               background: true, waitForDelivery: true)
+    }
+
+    static func cliOptedOut(_ environment: [String: String]) -> Bool {
+        func on(_ key: String) -> Bool {
+            guard let v = environment[key]?.lowercased() else { return false }
+            return !v.isEmpty && v != "0" && v != "false"
+        }
+        return on("DO_NOT_TRACK") || on("HARBOFLY_NO_ANALYTICS")
+    }
 
     /// Fora da produção, dá pra silenciar de vez:
     /// `defaults write app.harbofly.dev analyticsDisabledForTesting -bool YES`.
@@ -650,7 +679,8 @@ enum Analytics {
     /// como o param numérico `gb`.
     static func signal(_ name: String, parameters: [String: String] = [:],
                                metrics: [String: Double] = [:], floatValue: Double? = nil,
-                               background: Bool? = nil, engagementMs: Int? = nil) {
+                               background: Bool? = nil, engagementMs: Int? = nil,
+                               waitForDelivery: Bool = false) {
         guard started, configured, let url = endpoint, !disabledForTesting else { return }
         var params: [String: Any] = parameters
         // Metrics vão como número (GA4 só agrega custom metric com valor numérico).
@@ -676,6 +706,9 @@ enum Analytics {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
-        URLSession.shared.dataTask(with: req).resume()
+        // O CLI sai logo depois: espera a entrega (até 2 s) senão o evento se perde.
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: req) { _, _, _ in done.signal() }.resume()
+        if waitForDelivery { _ = done.wait(timeout: .now() + 2) }
     }
 }

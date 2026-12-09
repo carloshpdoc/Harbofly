@@ -126,4 +126,25 @@ extension Analytics {
         signal("action_result", parameters: ["name": name, "state": ok ? "ok" : "failed"],
                metrics: ["item_count": Double(count)], floatValue: Double(bytes) / 1_073_741_824)
     }
+
+    // MARK: saúde técnica e atualização
+
+    static func health(_ event: String, _ params: [String: String]) {
+        guard enabled, started else { return }
+        signal(event, parameters: params.mapValues { String($0.prefix(100)) }, background: true)
+    }
+
+    static func healthMetrics(version: String, metrics: [String: Double]) {
+        guard enabled, started, !metrics.isEmpty else { return }
+        signal("app_health", parameters: ["state": String(version.prefix(40))], metrics: metrics, background: true)
+    }
+
+    /// Funil do Sparkle. `version` = versão oferecida; `code` = código do erro.
+    static func update(_ action: String, version: String?, code: Int? = nil) {
+        guard enabled, started else { return }
+        var p = ["action": action]
+        if let version { p["state"] = String(version.prefix(40)) }
+        if let code { p["reason"] = "code_\(code)" }
+        signal("update", parameters: p)
+    }
 }

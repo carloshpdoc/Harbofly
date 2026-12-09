@@ -5,6 +5,17 @@ import Foundation
 /// .app, então CLI e app são sempre a mesma versão, sem target separado.
 /// Output em inglês (convenção de CLI); a UI continua nos 6 idiomas.
 enum CLI {
+    /// Nome do comando sem aliases, pro analytics (nunca argumentos).
+    static func canonicalName(_ cmd: String) -> String {
+        switch cmd {
+        case "duplicates": return "dups"
+        case "disks": return "volumes"
+        case "--help", "-h": return "help"
+        case "--version": return "version"
+        default: return cmd
+        }
+    }
+
     static func run(_ args: [String]) -> Int32 {
         switch args.first {
         case "scan":
@@ -523,6 +534,9 @@ enum CLI {
                                            build daemons, booted simulators). Read-only:
                                            stopping them is done in the app.
           harbofly version                 print version
+
+        Anonymous usage stats: one event per command (name and exit status only).
+        Set DO_NOT_TRACK=1 or HARBOFLY_NO_ANALYTICS=1 to turn it off.
 
         Everything goes to the Trash (recoverable). 🟡 caution and 🔵 info tiers
         are never touched by the CLI — use the app for those. `compare` refuses
