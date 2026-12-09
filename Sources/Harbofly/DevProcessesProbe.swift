@@ -267,6 +267,7 @@ final class DevProcessesManager: ObservableObject {
             let sims = DevProcessProbe.bootedSimulators()
             // Sem a lista completa de pids, só os simuladores (nada de "órfão").
             let snap = DevProcessProbe.snapshot()
+            if snap == nil { Analytics.failure("processes", reason: "pid_list") }
             let items = DevProcesses.classify(snap?.procs ?? [], uid: getuid(), selfPID: getpid(),
                                               now: Date().timeIntervalSince1970,
                                               simulators: sims, alivePIDs: snap?.alive)

@@ -93,6 +93,8 @@ enum Prefs {
     static let remoteCleanHistory = "remoteCleanHistory"
     /// Liga a conta antes do lançamento (só pra testar no bundle de dev).
     static let accountEnabled = "accountEnabled"
+    /// Versão em execução; apagada ao sair. Sobrou no launch = saída anormal.
+    static let runningVersion = "runningVersion"
     // Oferta proativa de auto-clean: depois de N limpezas manuais, convida a
     // automatizar (mesma cadência de snooze crescente da doação).
     static let manualCleanCount = "manualCleanCount"
@@ -479,6 +481,7 @@ final class DiskScanner: ObservableObject {
         // streaming e libera a UI. gen evita que um watchdog velho mate um scan novo.
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.scanWatchdogSeconds) { [weak self] in
             guard let self = self, self.scanning, self.scanGeneration == gen else { return }
+            Analytics.failure("scan", reason: "watchdog", count: self.targets.count)
             self.scanning = false
             self.lastScan = Date()
         }
@@ -2283,6 +2286,7 @@ final class DiskScanner: ObservableObject {
             try? p.run()
             p.waitUntilExit()
             let ok = p.terminationStatus == 0
+            if !ok { Analytics.failure("simulators", reason: "simctl_exit_\(p.terminationStatus)", count: udids.count) }
             let freed = max(0, before - (self?.simulatorDevicesBytes() ?? before))
             let refreshed = self?.collectSimulators() ?? []
             DispatchQueue.main.async {
@@ -4110,6 +4114,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         UNUserNotificationCenter.current().delegate = self
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         Analytics.bootstrap()
+        // Marca "rodando": se ainda estiver lá no próximo launch, o app não
+        // fechou normalmente (travou, foi forçado a sair, Mac desligou).
+        let d = UserDefaults.standard
+        if let previous = d.string(forKey: Prefs.runningVersion) {
+            Analytics.uncleanExit(previousVersion: previous)
+        }
+        d.set(AppInfo.version, forKey: Prefs.runningVersion)
 
         // Launch manual (Finder/Launchpad/Spotlight): abre a janela no desktop,
         // porque o ícone na barra de menu pode estar escondido/lotado.
@@ -4122,6 +4133,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         NotificationCenter.default.addObserver(
             self, selector: #selector(windowWillClose(_:)),
             name: NSWindow.willCloseNotification, object: nil)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        UserDefaults.standard.removeObject(forKey: Prefs.runningVersion)
     }
 
     /// Usuário "abriu" o app de novo com ele já rodando: mostra a janela.

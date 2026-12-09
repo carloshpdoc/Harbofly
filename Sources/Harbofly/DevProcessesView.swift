@@ -58,6 +58,9 @@ struct DevProcessesView: View {
             Analytics.featureUsed("dev_processes")
             manager.scan()
         }
+        .onChange(of: confirm?.item.id) { _, id in
+            if id != nil, let c = confirm { Analytics.devProcessConfirm("shown", kind: c.item.kind, force: c.force) }
+        }
         .overlay {
             if let c = confirm { confirmCard(c.item, force: c.force) }
             else if confirmAll { confirmAllCard }
@@ -186,7 +189,10 @@ struct DevProcessesView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).tint(force ? .red : .orange)
-                Button(L10n.cancel) { confirm = nil }
+                Button(L10n.cancel) {
+                    Analytics.devProcessConfirm("cancelled", kind: item.kind, force: force)
+                    confirm = nil
+                }
             }
             .padding(22).frame(width: 320)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))

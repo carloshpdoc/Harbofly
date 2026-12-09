@@ -65,11 +65,13 @@ final class AppUninstaller: ObservableObject {
         let appCount = selected.count
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             // Conta só o que de fato foi pra Lixeira (medido antes de mover).
-            var freed: Int64 = 0
+            var freed: Int64 = 0, failed = 0
             for url in urls {
                 let b = self?.size(of: url) ?? 0
                 if (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) != nil { freed += b }
+                else { failed += 1 }
             }
+            if failed > 0 { Analytics.failure("uninstall", reason: "trash_failed", count: failed) }
             let freedFinal = freed
             DispatchQueue.main.async {
                 CleanLog.record(bytes: freedFinal, count: appCount, byCategory: ["uninstall": freedFinal], source: .uninstall)

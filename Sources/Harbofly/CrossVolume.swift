@@ -295,6 +295,7 @@ final class CrossVolumeScanner: ObservableObject {
                 else { skipped += 1 }
             }
             let freedFinal = freed, removedFinal = removed, skippedFinal = skipped
+            if skipped > 0 { Analytics.failure("crossvolume", reason: "skipped", count: skipped) }
             DispatchQueue.main.async {
                 if var rep = self.report {
                     rep.shared.removeAll { gone.contains($0.id) }

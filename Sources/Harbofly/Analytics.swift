@@ -148,6 +148,12 @@ enum Analytics {
         signal("dev_processes", parameters: ["action": action], metrics: metrics,
                floatValue: Double(mem) / 1e9)
     }
+    /// Confirmação de encerrar: mostrada, cancelada (pra ver o que assusta).
+    static func devProcessConfirm(_ action: String, kind: DevProcesses.Kind, force: Bool) {
+        guard enabled, started else { return }
+        signal("dev_process_confirm", parameters: ["action": action, "kind": kind.rawValue,
+                                                   "mode": force ? "force" : "term"])
+    }
     static func devProcessStopped(_ item: DevProcesses.Item, result: DevProcessProbe.StopResult, forced: Bool) {
         guard enabled, started else { return }
         signal("dev_process_stop", parameters: [
@@ -159,9 +165,9 @@ enum Analytics {
 
     /// Conta opcional: só a ação (code_sent, signed_in, signed_out, deleted,
     /// marketing_opt_in/out, prompt_shown). Nunca e-mail nem id de usuário.
-    static func account(_ action: String) {
+    static func account(_ action: String, metrics: [String: Double] = [:]) {
         guard enabled, started else { return }
-        signal("account", parameters: ["action": action])
+        signal("account", parameters: ["action": action], metrics: metrics)
     }
 
     static func feedbackOpened() {
@@ -332,13 +338,25 @@ enum Analytics {
     /// `reason` (opcional): rótulo genérico do motivo — ex.: "notFound" |
     /// "permission" | "busy" | "other" — nunca caminho/nome, só pra diagnosticar
     /// em campo mantendo a privacidade.
-    static func failure(_ category: String, reason: String? = nil, kind: String? = nil) {
+    /// Algo deu errado pro usuário. `category` = onde (delete, scan, uninstall,
+    /// account, sync…); `reason` = motivo genérico; `kind` = categoria genérica
+    /// do item; `count` = quantos itens falharam. Nunca caminho nem nome.
+    static func failure(_ category: String, reason: String? = nil, kind: String? = nil, count: Int? = nil) {
         guard enabled else { return }
         var parameters = ["category": category]
-        if let reason { parameters["reason"] = reason }
+        if let reason { parameters["reason"] = String(reason.prefix(100)) }
         // Categoria genérica do item que falhou (ex.: DerivedData), nunca caminho.
         if let kind { parameters["kind"] = String(kind.prefix(100)) }
-        signal("failure", parameters: parameters)
+        signal("failure", parameters: parameters,
+               metrics: count.map { ["item_count": Double($0)] } ?? [:])
+    }
+
+    /// O app não fechou normalmente na última vez (travou, foi forçado a sair
+    /// ou o Mac desligou sem fechar). Medido por uma marca gravada no launch e
+    /// apagada ao sair. `previous` = versão que estava rodando.
+    static func uncleanExit(previousVersion: String) {
+        guard enabled else { return }
+        signal("app_unclean_exit", parameters: ["state": previousVersion])
     }
 
     // MARK: TIER 1 — descoberta de features
@@ -515,6 +533,12 @@ enum Analytics {
             "app_version": p(AppInfo.version),
         ]
         if let model = macModel() { props["model"] = p(model) }
+        // Sem Acesso Total ao Disco o macOS esconde pastas em silêncio (scan
+        // incompleto). ~/Library/Safari só é listável com o acesso; negar não
+        // mostra alerta nenhum.
+        let fda = (try? FileManager.default.contentsOfDirectory(
+            atPath: NSHomeDirectory() + "/Library/Safari")) != nil
+        props["full_disk_access"] = p(fda ? "1" : "0")
         return props
     }
 

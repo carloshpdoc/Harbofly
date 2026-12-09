@@ -98,9 +98,15 @@ enum SyncEngine {
                 token: token) as? [[String: Any]] ?? []
             // Sem avisar CleanLog.didChange: isso dispararia outro sync. A UI
             // re-renderiza pelo `lastSync` do AccountManager.
-            RemoteLog.replace(rows.compactMap(localRaw(fromRow:)))
+            let remote = rows.compactMap(localRaw(fromRow:))
+            RemoteLog.replace(remote)
+            Analytics.account("synced", metrics: ["uploaded": Double(pending.count),
+                                                   "downloaded": Double(remote.count),
+                                                   "dropped": Double(rows.count - remote.count)])
             return true
         } catch {
+            let reason = (error as? AuthAPI.Failure).map(AccountManager.reason) ?? "unknown"
+            Analytics.failure("sync", reason: reason)
             return false
         }
     }

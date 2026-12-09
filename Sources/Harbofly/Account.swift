@@ -168,7 +168,23 @@ final class AccountManager: ObservableObject {
             error = nil
             phase = .codeSent(email)
             Analytics.account("code_sent")
-        } catch let e as AuthAPI.Failure { error = e } catch { self.error = .network }
+        } catch let e as AuthAPI.Failure { fail(e, step: "send_code") } catch { fail(.network, step: "send_code") }
+    }
+
+    /// Erro de login pra UI e pro analytics (só o tipo e a etapa).
+    private func fail(_ e: AuthAPI.Failure, step: String) {
+        error = e
+        Analytics.failure("account", reason: "\(step):\(Self.reason(e))")
+    }
+
+    nonisolated static func reason(_ e: AuthAPI.Failure) -> String {
+        switch e {
+        case .invalidEmail: return "invalid_email"
+        case .invalidCode: return "invalid_code"
+        case .rateLimited: return "rate_limited"
+        case .network: return "network"
+        case .server(let code): return "http_\(code)"
+        }
     }
 
     func verify(code raw: String, marketing: Bool) async {
@@ -187,7 +203,7 @@ final class AccountManager: ObservableObject {
             if marketing { Analytics.account("marketing_opt_in") }
             await SyncEngine.saveProfile(self, marketing: marketing)
             await sync()
-        } catch let e as AuthAPI.Failure { error = e } catch { self.error = .network }
+        } catch let e as AuthAPI.Failure { fail(e, step: "verify") } catch { fail(.network, step: "verify") }
     }
 
     func cancelCode() { phase = .signedOut; error = nil }
@@ -203,6 +219,7 @@ final class AccountManager: ObservableObject {
             } catch AuthAPI.Failure.network {
                 return nil                       // offline: tenta na próxima
             } catch {
+                Analytics.failure("account", reason: "refresh_rejected")
                 signOutLocally()                 // refresh recusado: sessão revogada
                 return nil
             }
@@ -236,7 +253,10 @@ final class AccountManager: ObservableObject {
             Analytics.account("deleted")
             signOutLocally()
             return true
-        } catch { self.error = .network; return false }
+        } catch {
+            fail((error as? AuthAPI.Failure) ?? .network, step: "delete")
+            return false
+        }
     }
 
     private func signOutLocally() {
