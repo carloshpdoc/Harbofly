@@ -4242,11 +4242,10 @@ struct HarboflyApp: App {
         .menuBarExtraStyle(.window)
 
         Window(AppInfo.name, id: AppInfo.mainWindowID) {
-            // Abas mais baixas que a Limpeza não encolhem a janela na hora:
-            // ancora o conteúdo no topo em vez de centralizar no espaço que sobra.
+            // A janela acompanha a altura de cada aba (.contentSize + fixedSize):
+            // abas mais baixas que a Limpeza não deixam um vão vazio embaixo.
             ContentView(scanner: scanner, updater: updater, duplicates: duplicates, uninstaller: uninstaller, startup: startup, processes: processes, account: account)
                 .fixedSize()
-                .frame(maxHeight: .infinity, alignment: .top)
         }
         .windowResizability(.contentSize)
 
