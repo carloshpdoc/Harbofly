@@ -136,6 +136,27 @@ enum Analytics {
         signal("year_recap", parameters: p)
     }
 
+    /// Aba "Em execução": quantos itens por tipo e memória somada. Só tipo e
+    /// número — nunca nome de processo, projeto ou porta.
+    static func devProcesses(_ action: String, items: [DevProcesses.Item]) {
+        guard enabled, started else { return }
+        let mem = items.reduce(Int64(0)) { $0 + $1.footprint }
+        var metrics: [String: Double] = ["item_count": Double(items.count)]
+        for k in DevProcesses.Kind.allCases {
+            metrics["n_\(k.rawValue)"] = Double(items.filter { $0.kind == k }.count)
+        }
+        signal("dev_processes", parameters: ["action": action], metrics: metrics,
+               floatValue: Double(mem) / 1e9)
+    }
+    static func devProcessStopped(_ item: DevProcesses.Item, result: DevProcessProbe.StopResult, forced: Bool) {
+        guard enabled, started else { return }
+        signal("dev_process_stop", parameters: [
+            "kind": item.kind.rawValue,
+            "state": "\(result)",
+            "mode": forced ? "force" : "term",
+        ], floatValue: Double(item.footprint) / 1e9)
+    }
+
     static func feedbackOpened() {
         guard enabled else { return }
         signal("feedback_opened")

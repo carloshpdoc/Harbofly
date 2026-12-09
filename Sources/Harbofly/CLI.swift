@@ -31,6 +31,8 @@ enum CLI {
                            subtrees: args.contains("--subtrees"),
                            onlyUnique: args.contains("--only-unique"),
                            json: args.contains("--json"))
+        case "processes":
+            return processes(json: args.contains("--json"))
         case "version", "--version":
             print("\(AppInfo.name) \(AppInfo.version) (build \(AppInfo.build))")
             return 0
@@ -457,6 +459,44 @@ enum CLI {
         return 0
     }
 
+    /// Lista as sobras de dev em execução. Só leitura: encerrar fica no app,
+    /// onde cada item passa por confirmação.
+    private static func processes(json: Bool) -> Int32 {
+        guard let snap = DevProcessProbe.snapshot() else {
+            fputs("error: could not read the full process list\n", stderr)
+            return 1
+        }
+        let items = DevProcesses.classify(snap.procs, uid: getuid(), selfPID: getpid(),
+                                          now: Date().timeIntervalSince1970,
+                                          simulators: DevProcessProbe.bootedSimulators(),
+                                          alivePIDs: snap.alive)
+        if json {
+            let rows: [[String: Any]] = items.map { i in
+                var r: [String: Any] = ["kind": i.kind.rawValue, "tier": i.tier == .safe ? "safe" : "caution",
+                                        "pid": i.pid, "title": i.title, "ports": i.ports,
+                                        "footprint": i.footprint, "ageSeconds": Int(i.ageSeconds)]
+                if let p = i.project { r["project"] = p }
+                if let u = i.simulatorUDID { r["udid"] = u }
+                return r
+            }
+            let meta: [String: Any] = ["processesRead": snap.procs.count, "pidsAlive": snap.alive.count,
+                                       "items": rows]
+            if let d = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]) {
+                print(String(decoding: d, as: UTF8.self))
+            }
+            return 0
+        }
+        print("read \(snap.procs.count) of your processes (\(snap.alive.count) alive system-wide)")
+        if items.isEmpty { print("no leftover dev processes found"); return 0 }
+        for i in items {
+            let tier = i.tier == .safe ? "🟢" : "🟡"
+            let ports = i.ports.isEmpty ? "" : " :" + i.ports.map(String.init).joined(separator: ",:")
+            let proj = i.project.map { " [\($0)]" } ?? ""
+            print("\(tier) \(pad(i.footprint > 0 ? fmt(i.footprint) : "—"))  \(i.kind.rawValue)  \(i.title)\(proj)\(ports)  pid \(i.pid)")
+        }
+        return 0
+    }
+
     private static func printHelp() {
         print("""
         \(AppInfo.name) \(AppInfo.version) — dev disk cleaner (CLI mode)
@@ -478,6 +518,10 @@ enum CLI {
                         [--apply]          mounted ones. --apply removes only what
                         [--permanent]      was proven to exist elsewhere.
                         [--json]
+          harbofly processes [--json]      leftover dev processes still running (orphan
+                                           dev servers, MCP helpers, old agent sessions,
+                                           build daemons, booted simulators). Read-only:
+                                           stopping them is done in the app.
           harbofly version                 print version
 
         Everything goes to the Trash (recoverable). 🟡 caution and 🔵 info tiers

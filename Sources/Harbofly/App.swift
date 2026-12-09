@@ -2464,7 +2464,7 @@ final class DiskScanner: ObservableObject {
 // MARK: - UI
 
 /// Painel ativo do popover/janela: limpeza de disco, duplicatas ou histórico.
-enum Pane { case cleaner, duplicates, uninstall, startup, stats }
+enum Pane { case cleaner, duplicates, uninstall, startup, processes, stats }
 
 struct ContentView: View {
     @ObservedObject var scanner: DiskScanner
@@ -2472,6 +2472,7 @@ struct ContentView: View {
     @ObservedObject var duplicates: DuplicateScanner
     @ObservedObject var uninstaller: AppUninstaller
     @ObservedObject var startup: StartupManager
+    @ObservedObject var processes: DevProcessesManager
     @Environment(\.openWindow) private var openWindow
     @State private var pane: Pane = .cleaner
     @State private var selection = Set<UUID>()
@@ -2590,6 +2591,7 @@ struct ContentView: View {
                     Text(L10n.paneDuplicates).tag(Pane.duplicates)
                     Text(L10n.paneUninstall).tag(Pane.uninstall)
                     Text(L10n.paneStartup).tag(Pane.startup)
+                    Text(L10n.paneProcesses).tag(Pane.processes)
                     Text(L10n.paneStats).tag(Pane.stats)
                 }
                 .pickerStyle(.segmented).labelsHidden()
@@ -2606,6 +2608,8 @@ struct ContentView: View {
                     UninstallView(scanner: uninstaller)
                 } else if pane == .startup {
                     StartupView(scanner: startup)
+                } else if pane == .processes {
+                    DevProcessesView(manager: processes)
                 } else {
                     StatsView(openYearRecap: { yearRecap = $0 })
                 }
@@ -2633,7 +2637,15 @@ struct ContentView: View {
         }
         .onReceive(timer) { _ in scanner.scan() }
         .onChange(of: pane) { _, p in
-            let name = p == .cleaner ? "cleaner" : (p == .duplicates ? "duplicates" : "history")
+            let name: String
+            switch p {
+            case .cleaner: name = "cleaner"
+            case .duplicates: name = "duplicates"
+            case .uninstall: name = "uninstall"
+            case .startup: name = "startup"
+            case .processes: name = "processes"
+            case .stats: name = "history"
+            }
             Analytics.paneSwitched(to: name)     // tempo em cada aba
             if p == .duplicates { Analytics.featureUsed("duplicates") }
             else if p == .stats { Analytics.featureUsed("history") }
@@ -4189,7 +4201,7 @@ enum Main {
         // do Finder/Xcode etc.) seguem pro app normal.
         let args = Array(CommandLine.arguments.dropFirst())
         if let cmd = args.first,
-           ["scan", "clean", "dups", "duplicates", "volumes", "disks", "index", "compare",
+           ["scan", "clean", "dups", "duplicates", "volumes", "disks", "index", "compare", "processes",
             "help", "--help", "-h", "version", "--version"].contains(cmd) {
             exit(CLI.run(args))
         }
@@ -4206,6 +4218,7 @@ struct HarboflyApp: App {
     @StateObject private var duplicates = DuplicateScanner()
     @StateObject private var uninstaller = AppUninstaller()
     @StateObject private var startup = StartupManager()
+    @StateObject private var processes = DevProcessesManager()
     // Também compartilhados entre as cenas: fechar e reabrir a janela "Discos"
     // não joga fora o resultado de uma varredura que levou minutos.
     @StateObject private var volumeIndexer = VolumeIndexer()
@@ -4213,7 +4226,7 @@ struct HarboflyApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            ContentView(scanner: scanner, updater: updater, duplicates: duplicates, uninstaller: uninstaller, startup: startup)
+            ContentView(scanner: scanner, updater: updater, duplicates: duplicates, uninstaller: uninstaller, startup: startup, processes: processes)
         } label: {
             MenuBarLabel(scanner: scanner)
         }
@@ -4222,7 +4235,7 @@ struct HarboflyApp: App {
         Window(AppInfo.name, id: AppInfo.mainWindowID) {
             // Abas mais baixas que a Limpeza não encolhem a janela na hora:
             // ancora o conteúdo no topo em vez de centralizar no espaço que sobra.
-            ContentView(scanner: scanner, updater: updater, duplicates: duplicates, uninstaller: uninstaller, startup: startup)
+            ContentView(scanner: scanner, updater: updater, duplicates: duplicates, uninstaller: uninstaller, startup: startup, processes: processes)
                 .fixedSize()
                 .frame(maxHeight: .infinity, alignment: .top)
         }

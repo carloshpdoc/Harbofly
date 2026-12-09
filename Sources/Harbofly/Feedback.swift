@@ -6,9 +6,17 @@ import Foundation
 /// RLS insert-only: com ela dá pra ENVIAR feedback, mas não pra ler, alterar
 /// ou apagar nada. Junto do texto vão só versão do app/macOS e locale —
 /// nunca nomes, caminhos ou qualquer coisa da máquina.
+/// Projeto Supabase do Harbofly (feedback e conta opcional). A key é a
+/// *publishable*: feita pra viver no client; o que ela pode fazer é limitado
+/// pelas policies de RLS de cada tabela.
+enum Backend {
+    static let baseURL = URL(string: "https://svhwphsqvijwokorlvcd.supabase.co")!
+    static let publishableKey = "sb_publishable_01VsB0GhQn6jBTiWbPERXw_ALRVjbp-"
+}
+
 enum Feedback {
-    private static let endpoint = URL(string: "https://svhwphsqvijwokorlvcd.supabase.co/rest/v1/harbofly_feedback")!
-    private static let apiKey = "sb_publishable_01VsB0GhQn6jBTiWbPERXw_ALRVjbp-"
+    private static let endpoint = Backend.baseURL.appendingPathComponent("rest/v1/harbofly_feedback")
+    private static let apiKey = Backend.publishableKey
 
     /// POST do feedback. `type` é "bug" | "idea" | "other" pra segmentar os
     /// insights. Retorna true se o servidor aceitou (2xx).
