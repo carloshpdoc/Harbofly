@@ -229,10 +229,10 @@ struct CleanStats {
 }
 
 /// Preço de tabela da Apple por upgrade de SSD, por região, na moeda local.
-/// OFFLINE e fonte única: sem scraping/rede — a Apple não expõe API de preço, e
-/// um cleaner privacy-first não deve abrir conexão por um número aproximado. Se
-/// mudar, sai no próximo release (o app já se auto-atualiza via Sparkle). Preços
-/// = tier de 512 GB de upgrade no Apple Store de cada região (arredondados).
+/// Fonte: tabela pública do site (`PriceFeed`), baixada periodicamente e
+/// guardada; a tabela abaixo é a reserva (sem rede, arquivo inválido). A
+/// requisição não leva nada do usuário: o preço é escolhido aqui, no Mac.
+/// Preços = tier de 512 GB de upgrade no Apple Store de cada região.
 enum SSDPricing {
     /// (preço por 512 GB de upgrade, código da moeda).
     static let table: [String: (price: Double, currency: String)] = [
@@ -250,13 +250,83 @@ enum SSDPricing {
     ]
     static let fallback: (price: Double, currency: String) = (200, "USD")
 
-    /// Preço/moeda da região atual do usuário (cai pro dólar quando não mapeado).
+    /// Preço/moeda da região atual: tabela baixada, se válida; senão a embutida.
     static var current: (price: Double, currency: String) {
         let region = Locale.current.region?.identifier ?? "US"
+        if let feed = PriceFeed.cached(), let p = feed.regions[region] { return (p.price, p.currency) }
         return table[region] ?? fallback
     }
     /// Valor por byte recuperado (preço de 512 GB ÷ 512 GB).
     static var perByte: Double { current.price / (512.0 * 1_000_000_000.0) }
+    /// Mês de referência dos preços da tabela baixada (nil = tabela embutida).
+    static var sourceDate: String? { PriceFeed.cached()?.updated }
+}
+
+/// Tabela pública de preços de SSD (harbofly.app/ssd-prices.json). O app só
+/// baixa o arquivo — sem país, modelo, id ou qualquer dado — e escolhe o preço
+/// localmente. Valores fora do plausível são descartados, pra um arquivo errado
+/// nunca virar "você economizou R$ 2 milhões".
+enum PriceFeed {
+    static let url = URL(string: "https://harbofly.app/ssd-prices.json")!
+    /// Intervalo mínimo entre downloads.
+    static let refreshInterval: TimeInterval = 7 * 86_400
+    static let supportedSchema = 1
+    /// Faixa aceita em relação ao preço embutido da mesma região.
+    static let plausibleRange: ClosedRange<Double> = 0.25...4
+
+    struct Region: Equatable { let price: Double; let currency: String }
+    struct Feed: Equatable {
+        /// "2026-12" — mês da fonte, exibido como referência.
+        let updated: String
+        let regions: [String: Region]
+    }
+
+    /// Lê e valida o JSON. Regiões inválidas são descartadas uma a uma; nil se
+    /// o arquivo inteiro não serve (schema desconhecido, nenhuma região válida).
+    static func parse(_ data: Data) -> Feed? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (root["schema"] as? Int) == supportedSchema,
+              let updated = root["updated"] as? String, updated.count <= 20,
+              let raw = root["regions"] as? [String: [String: Any]] else { return nil }
+        var regions: [String: Region] = [:]
+        for (code, r) in raw {
+            guard code.count == 2, let price = (r["price"] as? NSNumber)?.doubleValue,
+                  let currency = r["currency"] as? String, currency.count == 3,
+                  price.isFinite, price > 0 else { continue }
+            if let builtIn = SSDPricing.table[code] {
+                // Moeda trocada ou preço fora da faixa: fica a embutida.
+                guard currency == builtIn.currency,
+                      plausibleRange.contains(price / builtIn.price) else { continue }
+            } else {
+                guard price < 1_000_000 else { continue }
+            }
+            regions[code] = Region(price: price, currency: currency)
+        }
+        return regions.isEmpty ? nil : Feed(updated: updated, regions: regions)
+    }
+
+    /// Tabela guardada da última vez (já validada no download, revalidada aqui).
+    static func cached(defaults d: UserDefaults = .standard) -> Feed? {
+        guard let data = d.data(forKey: Prefs.ssdPriceFeed) else { return nil }
+        return parse(data)
+    }
+
+    /// Baixa se a última tentativa bem-sucedida tiver mais de `refreshInterval`.
+    /// Sem cookies nem cache compartilhado; falha em silêncio (fica a anterior).
+    static func refreshIfDue(defaults d: UserDefaults = .standard, now: Date = Date()) {
+        let last = d.double(forKey: Prefs.ssdPriceFeedFetchedAt)
+        guard now.timeIntervalSince1970 - last >= refreshInterval else { return }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        URLSession(configuration: config).dataTask(with: req) { data, resp, _ in
+            guard let data, (resp as? HTTPURLResponse)?.statusCode == 200,
+                  parse(data) != nil else { return }
+            d.set(data, forKey: Prefs.ssdPriceFeed)
+            d.set(now.timeIntervalSince1970, forKey: Prefs.ssdPriceFeedFetchedAt)
+        }.resume()
+    }
 }
 
 /// "US$ 117" / "R$ 550" — na moeda da região atual (preço de SSD da Apple),

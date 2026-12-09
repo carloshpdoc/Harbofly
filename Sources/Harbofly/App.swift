@@ -99,6 +99,9 @@ enum Prefs {
     static let runningVersion = "runningVersion"
     /// Silencia o analytics fora do bundle de produção (testes, gravação).
     static let analyticsDisabledForTesting = "analyticsDisabledForTesting"
+    /// Tabela de preços de SSD baixada do site (JSON) e quando foi baixada.
+    static let ssdPriceFeed = "ssdPriceFeed"
+    static let ssdPriceFeedFetchedAt = "ssdPriceFeedFetchedAt"
     /// Analytics de produto: quando foi o 1º launch, se a 1ª limpeza já foi
     /// contada, estado do item de login e da permissão de notificações.
     static let firstLaunchTs = "analyticsFirstLaunchTs"
@@ -2685,6 +2688,7 @@ struct ContentView: View {
             UserDefaults.standard.set(launchAtLogin, forKey: Prefs.loginItemOn)
             Analytics.paneSwitched(to: "cleaner")
             ScanLog.record()   // o usuário abriu a janela: conta como uso (máx 1/h)
+            PriceFeed.refreshIfDue()   // o app fica aberto por semanas: checa ao abrir também
             if scanner.targets.isEmpty { scanner.scan(trigger: "open") }
         }
         .onReceive(timer) { _ in scanner.scan(trigger: "timer") }
@@ -4176,6 +4180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         Analytics.bootstrap()
         HealthMonitor.shared.start()
+        PriceFeed.refreshIfDue()
         // Marca "rodando": se ainda estiver lá no próximo launch, o app não
         // fechou normalmente (travou, foi forçado a sair, Mac desligou).
         let d = UserDefaults.standard

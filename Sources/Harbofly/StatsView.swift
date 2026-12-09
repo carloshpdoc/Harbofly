@@ -110,7 +110,9 @@ struct StatsView: View {
                         .font(.headline)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(L10n.moneyFootnote(fmtMoney(SSDPricing.current.price)))
+                    Text(SSDPricing.sourceDate.flatMap(monthName(_:)).map {
+                        L10n.moneyFootnoteDated(fmtMoney(SSDPricing.current.price), $0)
+                    } ?? L10n.moneyFootnote(fmtMoney(SSDPricing.current.price)))
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
@@ -179,6 +181,15 @@ struct StatsView: View {
 
     private func barHeight(_ v: Int64, max maxV: Int64) -> CGFloat {
         v <= 0 ? 3 : 8 + 48 * CGFloat(v) / CGFloat(maxV)
+    }
+
+    /// "2026-12" → "dez. de 2026" no idioma do app; nil se o formato não bater.
+    private func monthName(_ yyyyMM: String) -> String? {
+        let p = DateFormatter()
+        p.locale = Locale(identifier: "en_US_POSIX")
+        p.dateFormat = "yyyy-MM"
+        guard let d = p.date(from: yyyyMM) else { return nil }
+        return d.formatted(Date.FormatStyle().month(.abbreviated).year().locale(L10n.locale))
     }
 
     private func shortDate(_ ts: Double) -> String {
