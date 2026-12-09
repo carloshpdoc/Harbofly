@@ -2462,6 +2462,8 @@ struct ContentView: View {
     @AppStorage(Prefs.tierOrder) private var tierOrder = ""
     @State private var tierDropTarget: Tier? = nil
     @State private var confirming = false
+    /// Lista "o que sai" aberta na faixa de limpeza rápida.
+    @State private var quickCleanListOpen = false
     @State private var confirmingSimDelete = false
     @State private var confirmingRuntimeDelete = false
     @State private var confirmingEmptyTrash = false
@@ -2758,6 +2760,15 @@ struct ContentView: View {
             VStack(spacing: 14) {
                 Text(L10n.confirmTitle(count: selectedTargets.count, size: fmt(selectedBytes)))
                     .font(.headline).multilineTextAlignment(.center)
+
+                // O que exatamente sai, antes do botão final.
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(selectedTargets.sorted { $0.bytes > $1.bytes }) { targetSummaryRow($0) }
+                    }
+                }
+                .frame(maxHeight: 150)
+                .fixedSize(horizontal: false, vertical: true)
 
                 Picker("", selection: $deletePermanently) {
                     Text(L10n.moveToTrash).tag(false)
@@ -3158,7 +3169,8 @@ struct ContentView: View {
                 }
                 // A faixa de limpeza rápida ocupa ~70pt: a lista cede essa altura
                 // pra janela não crescer além da tela.
-                .frame(height: showQuickClean ? 370 : 440)
+                .frame(height: 440 - (showQuickClean ? 70 : 0)
+                                    - (showQuickClean && quickCleanListOpen ? Self.quickCleanListHeight : 0))
             }
         }
     }
@@ -3334,27 +3346,77 @@ struct ContentView: View {
 
     private var safeBytes: Int64 { safeTargets.reduce(0) { $0 + $1.bytes } }
 
+    static let quickCleanListHeight: CGFloat = 170
+
     private var quickCleanBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "checkmark.shield").foregroundStyle(.green)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(L10n.quickCleanTitle(fmt(safeBytes))).font(.callout).bold()
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(L10n.quickCleanSub).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.shield").foregroundStyle(.green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.quickCleanTitle(fmt(safeBytes))).font(.callout).bold()
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(L10n.quickCleanSub).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Button(L10n.quickCleanButton(fmt(safeBytes))) {
+                    Analytics.quickClean("clicked")
+                    selection = Set(safeTargets.map { $0.id })
+                    startDeleteConfirmation()
+                }
+                .buttonStyle(.borderedProminent).tint(.green)
+            }
+            // Confiança antes do clique: o que exatamente sai, item a item.
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) { quickCleanListOpen.toggle() }
+                if quickCleanListOpen { Analytics.quickClean("list_opened") }
+            } label: {
+                Label(quickCleanListOpen ? L10n.quickCleanHideList : L10n.quickCleanShowList(safeTargets.count),
+                      systemImage: quickCleanListOpen ? "chevron.down" : "chevron.right")
+                    .font(.caption)
+            }
+            .buttonStyle(.plain).foregroundStyle(Color.accentColor)
+            if quickCleanListOpen {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(safeTargets.sorted { $0.bytes > $1.bytes }) { t in
+                            targetSummaryRow(t)
+                        }
+                    }
+                }
+                .frame(height: Self.quickCleanListHeight - 30)
+                Text(deletePermanently ? L10n.permanentExplainer : L10n.trashExplainer)
+                    .font(.caption2).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer()
-            Button(L10n.quickCleanButton(fmt(safeBytes))) {
-                Analytics.quickClean("clicked")
-                selection = Set(safeTargets.map { $0.id })
-                startDeleteConfirmation()
-            }
-            .buttonStyle(.borderedProminent).tint(.green)
         }
         .padding(8)
         .background(Color.green.opacity(0.10))
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .onAppear { Analytics.quickClean("shown") }
+    }
+
+    /// Linha compacta de "o que sai": nome, tamanho e o que é (com o caminho
+    /// no hover e Mostrar no Finder no clique direito).
+    private func targetSummaryRow(_ t: CleanTarget) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack {
+                Text(t.displayLabel).font(.caption).bold().lineLimit(1).truncationMode(.middle)
+                Spacer()
+                Text(fmt(t.bytes)).font(.caption.monospacedDigit())
+            }
+            Text(t.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .contentShape(Rectangle())
+        .help(t.url.path)
+        .contextMenu {
+            Button {
+                Analytics.infoAction("revealInFinder")
+                NSWorkspace.shared.activateFileViewerSelecting([t.url])
+            } label: {
+                Label(L10n.revealInFinder, systemImage: "magnifyingglass")
+            }
+        }
     }
 
     /// Abre o diálogo de confirmação da exclusão com a seleção atual.

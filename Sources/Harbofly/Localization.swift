@@ -265,6 +265,8 @@ struct L {
     func quickCleanTitle(_ size: String) -> String { s("\(size) podem ser liberados com segurança", "\(size) can be freed safely", es: "Se pueden liberar \(size) de forma segura", fr: "\(size) peuvent être libérés sans risque", de: "\(size) können sicher freigegeben werden", zh: "可以安全释放 \(size)", ko: "\(size)를 안전하게 확보할 수 있음") }
     var quickCleanSub: String { s("Caches e builds que se recriam sozinhos quando forem necessários.", "Caches and builds that recreate themselves when needed.", es: "Cachés y builds que se recrean solos cuando hacen falta.", fr: "Caches et builds qui se recréent d'eux-mêmes au besoin.", de: "Caches und Builds, die bei Bedarf von selbst neu entstehen.", zh: "需要时会自动重新生成的缓存和构建产物。", ko: "필요할 때 스스로 다시 생성되는 캐시와 빌드.") }
     func quickCleanButton(_ size: String) -> String { s("Liberar \(size)", "Free \(size)", es: "Liberar \(size)", fr: "Libérer \(size)", de: "\(size) freigeben", zh: "释放 \(size)", ko: "\(size) 확보") }
+    func quickCleanShowList(_ n: Int) -> String { s("Ver o que sai (\(n) itens)", "See what gets removed (\(n) items)", es: "Ver qué se elimina (\(n) elementos)", fr: "Voir ce qui part (\(n) éléments)", de: "Ansehen, was entfernt wird (\(n) Elemente)", zh: "查看将移除的内容（\(n) 项）", ko: "삭제될 항목 보기(\(n)개)") }
+    var quickCleanHideList: String { s("Ocultar lista", "Hide list", es: "Ocultar lista", fr: "Masquer la liste", de: "Liste ausblenden", zh: "隐藏列表", ko: "목록 숨기기") }
     func reclaimable(_ size: String) -> String { s("Recuperável: \(size)", "Recoverable: \(size)", es: "Recuperable: \(size)", fr: "Récupérable : \(size)", de: "Freigebbar: \(size)", zh: "可回收：\(size)", ko: "회수 가능: \(size)") }
 
     // MARK: lista
