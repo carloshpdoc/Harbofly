@@ -280,10 +280,12 @@ enum Analytics {
     /// `reason` (opcional): rótulo genérico do motivo — ex.: "notFound" |
     /// "permission" | "busy" | "other" — nunca caminho/nome, só pra diagnosticar
     /// em campo mantendo a privacidade.
-    static func failure(_ category: String, reason: String? = nil) {
+    static func failure(_ category: String, reason: String? = nil, kind: String? = nil) {
         guard enabled else { return }
         var parameters = ["category": category]
         if let reason { parameters["reason"] = reason }
+        // Categoria genérica do item que falhou (ex.: DerivedData), nunca caminho.
+        if let kind { parameters["kind"] = String(kind.prefix(100)) }
         signal("failure", parameters: parameters)
     }
 

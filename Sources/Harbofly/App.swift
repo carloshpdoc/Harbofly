@@ -555,6 +555,7 @@ final class DiskScanner: ObservableObject {
             var count = 0
             var anyFailed = false
             var firstReason: String? = nil
+            var firstFailedCategory: String? = nil   // categoria genérica (DerivedData, node_modules…)
             // Bytes liberados por tipo genérico de cache (nunca o caminho/nome real).
             var byCategory: [String: Int64] = [:]
             // Comandos pra trazer de volta as worktrees removidas (a branch fica no repo).
@@ -634,6 +635,7 @@ final class DiskScanner: ObservableObject {
                             gone = true
                         } else if firstReason == nil {
                             firstReason = DiskScanner.deleteFailureReason(error)
+                            firstFailedCategory = item.category
                         }
                     }
                 }
@@ -662,7 +664,7 @@ final class DiskScanner: ObservableObject {
             let freedFinal = freed, countFinal = count, categories = byCategory
             let undoFinal = undo
             let wt = (wtOK, wtLocked, wtDirty, wtOther, wtPruned, wtFreed)
-            let failed = anyFailed, failReason = firstReason
+            let failed = anyFailed, failReason = firstReason, failCategory = firstFailedCategory
             DispatchQueue.main.async {
                 CleanLog.record(bytes: freedFinal, count: countFinal, byCategory: categories)
                 if !undoFinal.isEmpty { self?.worktreeUndo = undoFinal }
@@ -674,7 +676,7 @@ final class DiskScanner: ObservableObject {
                 self?.deleting = false
                 Analytics.deleteConfirmed(mode: permanently ? "permanent" : "trash",
                                           freedBytes: freedFinal, itemCount: countFinal, byCategory: categories)
-                if failed { Analytics.failure("delete", reason: failReason) }
+                if failed { Analytics.failure("delete", reason: failReason, kind: failCategory) }
                 // Sem rescan completo: os itens já saíram da lista um a um, então
                 // só atualizamos o disponível real (statfs) — reflete na hora o que
                 // foi de fato liberado. Deleção permanente sobe o livre; Lixeira
