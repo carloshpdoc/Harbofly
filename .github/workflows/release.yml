@@ -16,11 +16,19 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-15
+    # Xcode 27 (SDK do macOS 27): necessário pras métricas diárias do MetricKit
+    # (API nova, macOS 27+). O app continua rodando do macOS 14 em diante.
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # historico completo -> build number = nº de commits
+
+      - name: Selecionar Xcode 27.2
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcrun swift --version
+          xcrun --show-sdk-version
 
       - name: Instalar create-dmg
         run: brew install create-dmg

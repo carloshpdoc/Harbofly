@@ -2,17 +2,22 @@ import Foundation
 import MetricKit
 import Sparkle
 
-/// Saúde técnica via MetricKit: travamentos (crash) e congelamentos (hang).
-/// O Organizer do Xcode não cobre app Developer ID, então sem isto não vemos
-/// crash nenhum. (As métricas diárias, MXMetricPayload, não existem no macOS
-/// na SDK do CI — só nas mais novas; ficam de fora até o CI subir de SDK.)
+/// Saúde técnica via MetricKit: travamentos (crash) e congelamentos (hang),
+/// em todas as versões (MXDiagnosticPayload, macOS 12+). O Organizer do Xcode
+/// não cobre app Developer ID, então sem isto não vemos crash nenhum.
+/// Métricas diárias de consumo só no macOS 27+, pela API nova (`DailyMetrics`).
 ///
 /// Nada de stack completo: só o tipo da exceção/sinal e uma assinatura curta
 /// (hash dos 3 primeiros frames do próprio app) pra agrupar o mesmo crash.
 final class HealthMonitor: NSObject, MXMetricManagerSubscriber {
     static let shared = HealthMonitor()
 
-    func start() { MXMetricManager.shared.add(self) }
+    func start() {
+        MXMetricManager.shared.add(self)
+        #if compiler(>=6.4)
+        if #available(macOS 27, *) { DailyMetrics.start() }
+        #endif
+    }
 
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
         for p in payloads {
@@ -67,6 +72,55 @@ final class HealthMonitor: NSObject, MXMetricManagerSubscriber {
         }
     }
 }
+
+#if compiler(>=6.4)
+/// Consumo diário do app pela API nova do MetricKit (macOS 27+): tempo de CPU,
+/// escrita em disco e congelamentos. Pico de memória não existe no macOS nessa
+/// API (só no iOS). A API antiga (MXMetricPayload) é obsoleta e indisponível no
+/// macOS em SDKs anteriores.
+@available(macOS 27, *)
+enum DailyMetrics {
+    /// Mantido vivo enquanto o app roda: os relatórios chegam por ele.
+    static let manager = MetricManager()
+
+    static func start() {
+        Task.detached(priority: .utility) {
+            for await report in manager.metricReports {
+                let m = summarize(report)
+                let version = report.environment?.latestApplicationVersion ?? AppInfo.version
+                await MainActor.run { Analytics.healthMetrics(version: version, metrics: m) }
+            }
+        }
+    }
+
+    /// Soma os valores do relatório. Usa os intervalos (cada um com seus
+    /// valores); se o relatório só tiver entradas por estado, usa essas.
+    static func summarize(_ report: MetricReport) -> [String: Double] {
+        let values = report.intervalEntries.isEmpty
+            ? report.stateEntries.flatMap(\.values)
+            : report.intervalEntries.flatMap(\.values)
+        var cpu = 0.0, writesMB = 0.0, hangs = 0
+        var sawCPU = false, sawWrites = false, sawHangs = false
+        for v in values {
+            switch v {
+            case .cpuTime(let c):
+                cpu += c.value.converted(to: .seconds).value; sawCPU = true
+            case .logicalDiskWrites(let w):
+                writesMB += w.value.converted(to: .megabytes).value; sawWrites = true
+            case .hangTime(let h):
+                hangs += h.histogram.buckets.reduce(0) { $0 + $1.count }; sawHangs = true
+            default:
+                continue
+            }
+        }
+        var out: [String: Double] = [:]
+        if sawCPU { out["cpu_s"] = cpu.rounded() }
+        if sawWrites { out["writes_mb"] = writesMB.rounded() }
+        if sawHangs { out["hangs"] = Double(hangs) }
+        return out
+    }
+}
+#endif
 
 /// Funil de atualização do Sparkle: achou, a pessoa instalou/pulou/dispensou,
 /// falhou no download ou no ciclo.
