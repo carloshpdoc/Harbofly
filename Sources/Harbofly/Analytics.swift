@@ -7,8 +7,10 @@ import Foundation
 /// sem IDFA. O identificador é um `client_id` aleatório gerado e guardado
 /// localmente — não liga a nenhuma pessoa.
 ///
-/// Filosofia Apple — o que NUNCA sai do app:
-/// e-mail, IP, nome, hostname, caminhos, nem nomes de projeto.
+/// Filosofia Apple — o que NUNCA sai do app no conteúdo dos eventos:
+/// e-mail, nome, hostname, caminhos, nem nomes de projeto. (O IP chega ao
+/// Google como em qualquer requisição HTTPS; não é enviado como dado.)
+/// Categorias passam por `AnalyticsCategory.sanitize` (lista de permitidos).
 /// Só nomes de evento, categorias genéricas de cache (DerivedData,
 /// node_modules, Homebrew…) e métricas numéricas agregáveis.
 ///
@@ -56,6 +58,44 @@ enum Analytics {
         Bundle.main.bundleIdentifier != demoBundleID
     }
 
+    /// Canal: produção só no bundle oficial. O bundle de teste e builds locais
+    /// mandam pra mesma propriedade, mas marcados (filtrar `env = prod`).
+    static let productionBundleID = "app.harbofly"
+    static var env: String { Bundle.main.bundleIdentifier == productionBundleID ? "prod" : "dev" }
+
+    /// Fora da produção, dá pra silenciar de vez:
+    /// `defaults write app.harbofly.dev analyticsDisabledForTesting -bool YES`.
+    private static var disabledForTesting: Bool {
+        env != "prod" && UserDefaults.standard.bool(forKey: Prefs.analyticsDisabledForTesting)
+    }
+
+    // MARK: sessão de uso (popover/janela visível)
+
+    /// Quando a interface ficou visível (nil = só barra de menus, nada na tela).
+    private(set) static var uiOpenedAt: Date?
+
+    /// Interface apareceu: nova sessão de uso.
+    static func uiOpened() {
+        guard enabled, uiOpenedAt == nil else { return }
+        uiOpenedAt = Date()
+        sessionID = String(Int(Date().timeIntervalSince1970))
+        signal("ui_opened", background: false)
+    }
+
+    /// Interface sumiu: manda o tempo real de uso (engajamento de verdade).
+    static func uiClosed() {
+        guard enabled, let opened = uiOpenedAt else { return }
+        let ms = max(0, Int(Date().timeIntervalSince(opened) * 1000))
+        signal("ui_closed", metrics: ["seconds": (Double(ms) / 1000).rounded()],
+               background: false, engagementMs: ms)
+        uiOpenedAt = nil
+    }
+
+    /// Sessão dos eventos de fundo: uma por dia (início do dia, em segundos).
+    private static func backgroundSessionID() -> String {
+        String(Int(Date().timeIntervalSince1970) / 86_400 * 86_400)
+    }
+
     /// Chamado no launch: sobe o envio.
     static func bootstrap() {
         guard enabled else { return }
@@ -89,25 +129,48 @@ enum Analytics {
     /// `byCategory` = composição por tipo genérico (pra saber quais caches são
     /// mais comuns/pesados na base e priorizar o roadmap); `freeRatio` = pressão
     /// de disco (quanta dor a base sente).
+    /// Scans de fundo (timer) só são enviados de 6 em 6 h: o app escaneia a cada
+    /// 30 min e isso inflava "uso" (medido: ~245 scan_finished/usuário/mês).
+    static let backgroundScanInterval: TimeInterval = 6 * 3600
+    private static var lastBackgroundScanSent: Date?
+
     static func scanFinished(durationMs: Int, itemCount: Int, recoverableBytes: Int64,
                              freeRatio: Double, byCategory: [String: Int64],
-                             growthBadges: Int = 0, growthAggregates: Int = 0) {
+                             growthBadges: Int = 0, growthAggregates: Int = 0, trigger: String = "other") {
         guard enabled else { return }
         if configured, !UserDefaults.standard.bool(forKey: Prefs.firstScanSent) {
             UserDefaults.standard.set(true, forKey: Prefs.firstScanSent)
-            signal("scan_first")
+            signal("scan_first", parameters: ["trigger": trigger], floatValue: gb(recoverableBytes))
         }
-        signal("scan_finished",
+        let background = trigger == "timer" || trigger == "autoclean"
+        if background {
+            if let last = lastBackgroundScanSent, Date().timeIntervalSince(last) < backgroundScanInterval { return }
+            lastBackgroundScanSent = Date()
+        }
+        signal("scan_finished", parameters: ["trigger": trigger],
                metrics: ["item_count": Double(itemCount), "duration_ms": Double(durationMs),
                          "free_pct": (freeRatio * 100).rounded(),
                          // Avisos de crescimento: selo no próprio item × linha de soma.
                          "growth_badges": Double(growthBadges),
                          "growth_aggregates": Double(growthAggregates)],
-               floatValue: gb(recoverableBytes))
-        // Composição: presença + peso de cada categoria genérica no scan.
-        for (category, bytes) in byCategory {
-            signal("cache_present", parameters: ["category": category], floatValue: gb(bytes))
+               floatValue: gb(recoverableBytes), background: background)
+        // Composição (presença + peso de cada categoria): 1x por dia, não a cada
+        // scan (medido: 143 mil eventos/mês, ruído que afogava o resto).
+        guard dailyOnce("landscape") else { return }
+        var merged: [String: Int64] = [:]
+        for (category, bytes) in byCategory { merged[AnalyticsCategory.sanitize(category), default: 0] += bytes }
+        for (category, bytes) in merged {
+            signal("cache_present", parameters: ["category": category], floatValue: gb(bytes), background: background)
         }
+    }
+
+    /// true na 1ª chamada do dia (local) para a chave; false nas outras.
+    static func dailyOnce(_ key: String, defaults d: UserDefaults = .standard, now: Date = Date()) -> Bool {
+        let day = Int(now.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT(for: now))) / 86_400
+        let k = "hf.analytics.daily.\(key)"
+        guard d.integer(forKey: k) != day else { return false }
+        d.set(day, forKey: k)
+        return true
     }
 
     // MARK: adoção de features (item 1) — 1x por sessão pra medir descoberta.
@@ -346,7 +409,7 @@ enum Analytics {
         var parameters = ["category": category]
         if let reason { parameters["reason"] = String(reason.prefix(100)) }
         // Categoria genérica do item que falhou (ex.: DerivedData), nunca caminho.
-        if let kind { parameters["kind"] = String(kind.prefix(100)) }
+        if let kind { parameters["kind"] = AnalyticsCategory.sanitize(kind) }
         signal("failure", parameters: parameters,
                metrics: count.map { ["item_count": Double($0)] } ?? [:])
     }
@@ -400,7 +463,8 @@ enum Analytics {
     static func ecosystems(_ list: [String]) {
         guard enabled, started, !ecosystemsSent, !list.isEmpty else { return }
         ecosystemsSent = true
-        signal("app_ecosystems", parameters: ["list": list.sorted().joined(separator: ",")])
+        // Cabe em 100 caracteres (limite do GA4: o excesso era cortado em silêncio).
+        signal("app_ecosystems", parameters: ["list": String(list.sorted().joined(separator: ",").prefix(100))])
     }
 
     /// Caches grandes que o app NÃO reconhece — contagem + total agregado.
@@ -428,7 +492,8 @@ enum Analytics {
     static func deleteSelected(byCategory: [String: Int64]) {
         guard enabled else { return }
         for (category, bytes) in byCategory {
-            signal("delete_selected", parameters: ["category": category], floatValue: gb(bytes))
+            signal("delete_selected", parameters: ["category": AnalyticsCategory.sanitize(category)],
+                   floatValue: gb(bytes))
         }
     }
 
@@ -449,9 +514,10 @@ enum Analytics {
 
     /// Estado do Docker no scan: "running" | "off" (engine desligado, valor
     /// perdido) | "absent". Alimenta um possível nudge "ligue o Docker".
+    /// 1x por dia (era a cada scan, ~9,5 mil eventos/mês sem informação nova).
     static func dockerState(_ state: String) {
-        guard enabled else { return }
-        signal("docker_state", parameters: ["state": state])
+        guard enabled, started, dailyOnce("docker") else { return }
+        signal("docker_state", parameters: ["state": state], background: uiOpenedAt == nil)
     }
 
     // MARK: TIER 3 — fricção e ações do tier informativo
@@ -490,14 +556,21 @@ enum Analytics {
 
     /// Conversão: exclusão concluída. `byCategory` = bytes liberados por tipo
     /// genérico de cache (nunca o caminho/nome de projeto real).
-    static func deleteConfirmed(mode: String, freedBytes: Int64, itemCount: Int, byCategory: [String: Int64]) {
+    /// Exclusão concluída. `trigger` = origem (manual, quick, auto…): o
+    /// auto-clean entrava no funil manual (confirmados > cliques).
+    static func deleteConfirmed(mode: String, freedBytes: Int64, itemCount: Int, byCategory: [String: Int64],
+                                trigger: String = "manual") {
         guard enabled else { return }
+        let background = trigger == "auto"
         signal("delete_confirmed",
-               parameters: ["mode": mode],
+               parameters: ["mode": mode, "trigger": trigger],
                metrics: ["item_count": Double(itemCount)],
-               floatValue: gb(freedBytes))
-        for (category, bytes) in byCategory {
-            signal("cache_cleaned", parameters: ["category": category], floatValue: gb(bytes))
+               floatValue: gb(freedBytes), background: background)
+        var merged: [String: Int64] = [:]
+        for (category, bytes) in byCategory { merged[AnalyticsCategory.sanitize(category), default: 0] += bytes }
+        for (category, bytes) in merged {
+            signal("cache_cleaned", parameters: ["category": category, "trigger": trigger],
+                   floatValue: gb(bytes), background: background)
         }
     }
 
@@ -539,6 +612,7 @@ enum Analytics {
         let fda = (try? FileManager.default.contentsOfDirectory(
             atPath: NSHomeDirectory() + "/Library/Safari")) != nil
         props["full_disk_access"] = p(fda ? "1" : "0")
+        props["channel"] = p(env)
         return props
     }
 
@@ -560,13 +634,19 @@ enum Analytics {
     /// contar como engajamento e aparecer nos relatórios. `floatValue` (GB) vai
     /// como o param numérico `gb`.
     private static func signal(_ name: String, parameters: [String: String] = [:],
-                               metrics: [String: Double] = [:], floatValue: Double? = nil) {
-        guard started, configured, let url = endpoint else { return }
+                               metrics: [String: Double] = [:], floatValue: Double? = nil,
+                               background: Bool? = nil, engagementMs: Int? = nil) {
+        guard started, configured, let url = endpoint, !disabledForTesting else { return }
         var params: [String: Any] = parameters
         // Metrics vão como número (GA4 só agrega custom metric com valor numérico).
         for (key, value) in metrics { params[key] = value }
-        params["session_id"] = sessionID
-        params["engagement_time_msec"] = 100
+        // Fundo = nada visível na tela (timer, auto-clean). Não conta como uso
+        // humano: engagement 0 e sessão do dia, separada das sessões de uso.
+        let bg = background ?? (uiOpenedAt == nil)
+        params["bg"] = bg ? "1" : "0"
+        params["env"] = env
+        params["session_id"] = bg ? backgroundSessionID() : sessionID
+        params["engagement_time_msec"] = engagementMs ?? (bg ? 0 : 100)
         if let floatValue { params["gb"] = floatValue }
 
         var body: [String: Any] = [

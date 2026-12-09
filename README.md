@@ -110,7 +110,7 @@ install per agent.
 Since it's a tool that deletes files, it's built to be trustworthy:
 
 - **Default = Trash** (restorable); nothing risky is pre-selected; confirmation before any deletion.
-- **Open source end to end**: you can audit exactly what leaves your machine. Harbofly sends only anonymous, aggregate usage stats (events, GB recovered, cache categories, the folder names of large caches it doesn't recognize yet, plus non-identifying device info: Mac model, macOS version, language, country and theme) to learn what to improve — never your email, IP, name, paths, or project names. No account, no login. See exactly what is sent in `Sources/Harbofly/Analytics.swift`.
+- **Open source end to end**: you can audit exactly what leaves your machine. Harbofly sends only anonymous, aggregate usage stats (events, GB recovered, cache categories, the folder names of large caches it doesn't recognize yet, plus non-identifying device info: Mac model, macOS version, language, country and theme) to learn what to improve. It is always on (no switch) and never includes your email, name, paths, or project names; cache categories go through an allow-list of generic names. No account, no login. See exactly what is sent in `Sources/Harbofly/Analytics.swift`.
 - **Signed with a Developer ID + notarized** by Apple; **build provenance (SLSA)** on every release, verifiable with `gh attestation verify Harbofly.dmg --repo carloshpdoc/Harbofly`.
 
 ## What it scans

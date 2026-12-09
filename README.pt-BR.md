@@ -102,7 +102,7 @@ Instalou pelo DMG? Rode `/Applications/Harbofly.app/Contents/MacOS/Harbofly scan
 Como é uma ferramenta que apaga arquivo, ela foi feita pra ser confiável:
 
 - **Padrão = Lixeira** (restaurável); nada perigoso vem pré-selecionado; confirmação antes de qualquer exclusão.
-- **Open source de ponta a ponta**: dá pra auditar exatamente o que sai da sua máquina. O Harbofly envia só estatísticas de uso anônimas e agregadas (eventos, GB recuperados, categorias de cache, nomes das pastas de caches grandes que ele ainda não reconhece, mais infos não-identificáveis do device: modelo do Mac, versão do macOS, idioma, país e tema) pra aprender o que melhorar — nunca e-mail, IP, nome, caminhos ou nomes de projeto. Sem conta, sem login. O que sai está todo em `Sources/Harbofly/Analytics.swift`.
+- **Open source de ponta a ponta**: dá pra auditar exatamente o que sai da sua máquina. O Harbofly envia só estatísticas de uso anônimas e agregadas (eventos, GB recuperados, categorias de cache, nomes das pastas de caches grandes que ele ainda não reconhece, mais infos não-identificáveis do device: modelo do Mac, versão do macOS, idioma, país e tema) pra aprender o que melhorar. É sempre ligado (sem opção de desligar) e nunca inclui e-mail, nome, caminhos ou nomes de projeto; as categorias de cache passam por uma lista de nomes genéricos permitidos. Sem conta, sem login. O que sai está todo em `Sources/Harbofly/Analytics.swift`.
 - **Assinado com Developer ID + notarizado** pela Apple; **build provenance (SLSA)** em cada release, verificável com `gh attestation verify Harbofly.dmg --repo carloshpdoc/Harbofly`.
 
 ## O que ele varre

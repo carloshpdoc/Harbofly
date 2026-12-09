@@ -95,6 +95,8 @@ enum Prefs {
     static let accountEnabled = "accountEnabled"
     /// Versão em execução; apagada ao sair. Sobrou no launch = saída anormal.
     static let runningVersion = "runningVersion"
+    /// Silencia o analytics fora do bundle de produção (testes, gravação).
+    static let analyticsDisabledForTesting = "analyticsDisabledForTesting"
     // Oferta proativa de auto-clean: depois de N limpezas manuais, convida a
     // automatizar (mesma cadência de snooze crescente da doação).
     static let manualCleanCount = "manualCleanCount"
@@ -464,10 +466,15 @@ final class DiskScanner: ObservableObject {
         totalBytes = total
     }
 
-    func scan() {
+    /// Por que o scan rodou (analytics): open, timer, button, autoclean,
+    /// reminder, post_action. Só o scan de fundo é rarefeito no envio.
+    private var currentScanTrigger = "other"
+
+    func scan(trigger: String = "post_action") {
         // Não escanear no meio de uma limpeza: o rescan final do delete() reconcilia.
         guard !scanning, !deleting else { return }
         scanning = true
+        currentScanTrigger = trigger
         scanGeneration &+= 1
         let gen = scanGeneration
         let startedAt = Date()
@@ -546,7 +553,8 @@ final class DiskScanner: ObservableObject {
                                        recoverableBytes: recoverable,
                                        freeRatio: freeRatio, byCategory: byCategory,
                                        growthBadges: growth.notes.count,
-                                       growthAggregates: growth.standalone.count)
+                                       growthAggregates: growth.standalone.count,
+                                       trigger: self.currentScanTrigger)
                 self.reportWorktreeLandscape()
                 self.reportUIPrefs()
                 if self.pendingAutoClean {
@@ -699,7 +707,8 @@ final class DiskScanner: ObservableObject {
                 self?.justCleaned = true
                 self?.deleting = false
                 Analytics.deleteConfirmed(mode: permanently ? "permanent" : "trash",
-                                          freedBytes: freedFinal, itemCount: countFinal, byCategory: categories)
+                                          freedBytes: freedFinal, itemCount: countFinal, byCategory: categories,
+                                          trigger: source.rawValue)
                 if failed { Analytics.failure("delete", reason: failReason, kind: failCategory) }
                 // Sem rescan completo: os itens já saíram da lista um a um, então
                 // só atualizamos o disponível real (statfs) — reflete na hora o que
@@ -826,18 +835,22 @@ final class DiskScanner: ObservableObject {
     }
 
     /// Descobre sozinho build artifacts sob ~/Development (sem config de path).
+    /// Nomes de build artifacts reconhecidos em ~/Development (também a lista
+    /// de categorias que o analytics aceita pra esses itens).
+    static let artifactNames: Set<String> = [
+        "build", ".build", "node_modules", "Pods", "DerivedData",
+        ".venv", "venv", ".next", ".turbo", ".parcel-cache", "__pycache__", "Carthage",
+        "target", "dist",
+        // + stacks (paridade com o kondo): nomes específicos entram direto;
+        // nomes genéricos (vendor/bin/obj/_build/deps) exigem marcador no guard.
+        ".gradle", ".dart_tool", ".terraform", ".stack-work", ".godot", ".import",
+        "zig-cache", "zig-out", ".svelte-kit", ".nuxt", ".angular", "elm-stuff",
+        "vendor", "_build", "deps", "bin", "obj",
+    ]
+
     private func scanDevelopment() -> [CleanTarget] {
         let dev = home.appendingPathComponent("Development")
-        let names: Set<String> = [
-            "build", ".build", "node_modules", "Pods", "DerivedData",
-            ".venv", "venv", ".next", ".turbo", ".parcel-cache", "__pycache__", "Carthage",
-            "target", "dist",
-            // + stacks (paridade com o kondo): nomes específicos entram direto;
-            // nomes genéricos (vendor/bin/obj/_build/deps) exigem marcador no guard.
-            ".gradle", ".dart_tool", ".terraform", ".stack-work", ".godot", ".import",
-            "zig-cache", "zig-out", ".svelte-kit", ".nuxt", ".angular", "elm-stuff",
-            "vendor", "_build", "deps", "bin", "obj",
-        ]
+        let names = Self.artifactNames
         var out: [CleanTarget] = []
 
         // Nomes genéricos ('target', 'vendor', 'bin'…) só contam como artifact
@@ -1944,7 +1957,7 @@ final class DiskScanner: ObservableObject {
             }
         }
         pendingAutoClean = true
-        scan()
+        scan(trigger: "autoclean")
     }
 
     /// Regras de confiança do auto-clean, mais duras que a limpeza manual:
@@ -2401,7 +2414,7 @@ final class DiskScanner: ObservableObject {
         guard now.timeIntervalSince1970 - d.double(forKey: Prefs.worktreeReminderLastTs)
                 >= Prefs.worktreeReminderInterval else { return }
         guard lastScan.map({ now.timeIntervalSince($0) >= 86_400 }) ?? true else { return }
-        scan()
+        scan(trigger: "reminder")
     }
 
     /// Avisa (no máx 1x por semana) quando há worktrees paradas somando ≥ 1 GB.
@@ -2645,9 +2658,9 @@ struct ContentView: View {
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
             Analytics.paneSwitched(to: "cleaner")
             ScanLog.record()   // o usuário abriu a janela: conta como uso (máx 1/h)
-            if scanner.targets.isEmpty { scanner.scan() }
+            if scanner.targets.isEmpty { scanner.scan(trigger: "open") }
         }
-        .onReceive(timer) { _ in scanner.scan() }
+        .onReceive(timer) { _ in scanner.scan(trigger: "timer") }
         .onChange(of: pane) { _, p in
             let name: String
             switch p {
@@ -3955,7 +3968,7 @@ struct ContentView: View {
                 }
             }
             HStack {
-                Button(L10n.rescan) { scanner.scan() }.disabled(scanner.scanning || scanner.deleting)
+                Button(L10n.rescan) { scanner.scan(trigger: "button") }.disabled(scanner.scanning || scanner.deleting)
                 if let d = scanner.lastScan {
                     Text(L10n.updatedAt(d.formatted(date: .omitted, time: .shortened)))
                         .font(.caption2).foregroundStyle(.secondary)
@@ -4133,9 +4146,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         NotificationCenter.default.addObserver(
             self, selector: #selector(windowWillClose(_:)),
             name: NSWindow.willCloseNotification, object: nil)
+
+        // Sessão de uso (analytics): começa quando um painel/janela nosso vira
+        // a janela ativa e termina quando nenhum é mais. Vale pro popover da
+        // barra de menus e pras janelas.
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                     NSApplication.didResignActiveNotification] {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(focusChanged(_:)), name: name, object: nil)
+        }
+    }
+
+    /// Reavalia logo depois (a troca de foco entre duas janelas nossas passa por
+    /// um instante sem janela ativa: não pode fechar e reabrir a sessão).
+    @objc private func focusChanged(_ note: Notification) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            let inUse = NSApp.isActive && NSApp.windows.contains { $0.isKeyWindow && $0.isVisible }
+            if inUse { Analytics.uiOpened() } else { Analytics.uiClosed() }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        Analytics.uiClosed()
         UserDefaults.standard.removeObject(forKey: Prefs.runningVersion)
     }
 
