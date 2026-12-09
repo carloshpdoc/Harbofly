@@ -134,11 +134,6 @@ extension Analytics {
         signal(event, parameters: params.mapValues { String($0.prefix(100)) }, background: true)
     }
 
-    static func healthMetrics(version: String, metrics: [String: Double]) {
-        guard enabled, started, !metrics.isEmpty else { return }
-        signal("app_health", parameters: ["state": String(version.prefix(40))], metrics: metrics, background: true)
-    }
-
     /// Funil do Sparkle. `version` = versão oferecida; `code` = código do erro.
     static func update(_ action: String, version: String?, code: Int? = nil) {
         guard enabled, started else { return }

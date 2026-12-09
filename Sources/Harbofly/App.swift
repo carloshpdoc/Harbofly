@@ -2637,6 +2637,28 @@ struct ContentView: View {
         selectedTargets.contains { $0.url.path.contains("/Library/Developer/Xcode/") }
     }
 
+    /// Observadores só de analytics (ajustes e confirmações). Separados do
+    /// `body` porque a cadeia inteira de modificadores estourava o tempo de
+    /// checagem de tipos do compilador no CI (SDK do macOS 15).
+    private var analyticsObservers: some View {
+        Color.clear.frame(width: 0, height: 0)
+            .onChange(of: notifyEnabled) { _, on in Analytics.settingChanged("disk_alert", on ? "on" : "off") }
+            .onChange(of: notifyThreshold) { _, t in Analytics.settingChanged("disk_alert_pct", Analytics.percentBucket(t)) }
+            .onChange(of: language) { _, l in Analytics.settingChanged("language", l) }
+            .onChange(of: autoCleanMinBytes) { _, b in
+                Analytics.settingChanged("autoclean_min_gb", "\(b / 1_000_000_000)")
+            }
+            .onChange(of: confirming) { _, on in
+                if on { Analytics.confirm(confirmingSource == .quick ? "quick" : "cleaner", "shown") }
+            }
+            .onChange(of: confirmingSimDelete) { _, on in if on { Analytics.confirm("sims_unavailable", "shown") } }
+            .onChange(of: confirmingRuntimeDelete) { _, on in if on { Analytics.confirm("runtimes_unused", "shown") } }
+            .onChange(of: confirmingEmptyTrash) { _, on in if on { Analytics.confirm("trash", "shown") } }
+            .onChange(of: confirmingThinSnapshots) { _, on in if on { Analytics.confirm("snapshots", "shown") } }
+            .onChange(of: confirmingSimSpecificDelete) { _, on in if on { Analytics.confirm("sims", "shown") } }
+            .onChange(of: confirmingRuntimeSpecificDelete) { _, on in if on { Analytics.confirm("runtimes", "shown") } }
+    }
+
     var body: some View {
         ZStack {
             VStack(alignment: .leading, spacing: 10) {
@@ -2715,17 +2737,7 @@ struct ContentView: View {
             Analytics.uiChanged(kind: "wt_reminder", value: on ? "on" : "off")
         }
         .onChange(of: worktreeIdleDays) { _, d in Analytics.uiChanged(kind: "idle_days", value: "\(d)") }
-        .onChange(of: notifyEnabled) { _, on in Analytics.settingChanged("disk_alert", on ? "on" : "off") }
-        .onChange(of: notifyThreshold) { _, t in Analytics.settingChanged("disk_alert_pct", Analytics.percentBucket(t)) }
-        .onChange(of: language) { _, l in Analytics.settingChanged("language", l) }
-        .onChange(of: autoCleanMinBytes) { _, b in Analytics.settingChanged("autoclean_min_gb", "\(b / 1_000_000_000)") }
-        .onChange(of: confirming) { _, on in if on { Analytics.confirm(confirmingSource == .quick ? "quick" : "cleaner", "shown") } }
-        .onChange(of: confirmingSimDelete) { _, on in if on { Analytics.confirm("sims_unavailable", "shown") } }
-        .onChange(of: confirmingRuntimeDelete) { _, on in if on { Analytics.confirm("runtimes_unused", "shown") } }
-        .onChange(of: confirmingEmptyTrash) { _, on in if on { Analytics.confirm("trash", "shown") } }
-        .onChange(of: confirmingThinSnapshots) { _, on in if on { Analytics.confirm("snapshots", "shown") } }
-        .onChange(of: confirmingSimSpecificDelete) { _, on in if on { Analytics.confirm("sims", "shown") } }
-        .onChange(of: confirmingRuntimeSpecificDelete) { _, on in if on { Analytics.confirm("runtimes", "shown") } }
+        .background(analyticsObservers)
         .onChange(of: cleanerSort) { _, s in Analytics.uiChanged(kind: "sort", value: "\(s)") }
         .onChange(of: scanner.justCleaned) { _, cleaned in
             guard cleaned else { return }

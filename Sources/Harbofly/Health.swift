@@ -2,9 +2,10 @@ import Foundation
 import MetricKit
 import Sparkle
 
-/// Saúde técnica via MetricKit: travamentos (crash), congelamentos (hang) e
-/// consumo diário (CPU, memória, escrita em disco). O Organizer do Xcode não
-/// cobre app Developer ID, então sem isto não vemos crash nenhum.
+/// Saúde técnica via MetricKit: travamentos (crash) e congelamentos (hang).
+/// O Organizer do Xcode não cobre app Developer ID, então sem isto não vemos
+/// crash nenhum. (As métricas diárias, MXMetricPayload, não existem no macOS
+/// na SDK do CI — só nas mais novas; ficam de fora até o CI subir de SDK.)
 ///
 /// Nada de stack completo: só o tipo da exceção/sinal e uma assinatura curta
 /// (hash dos 3 primeiros frames do próprio app) pra agrupar o mesmo crash.
@@ -33,23 +34,6 @@ final class HealthMonitor: NSObject, MXMetricManagerSubscriber {
                 ]
                 DispatchQueue.main.async { Analytics.health("app_hang", report) }
             }
-        }
-    }
-
-    func didReceive(_ payloads: [MXMetricPayload]) {
-        for p in payloads {
-            var m: [String: Double] = [:]
-            if let cpu = p.cpuMetrics?.cumulativeCPUTime.converted(to: .seconds).value { m["cpu_s"] = cpu.rounded() }
-            if let mem = p.memoryMetrics?.peakMemoryUsage.converted(to: .megabytes).value { m["peak_mb"] = mem.rounded() }
-            if let w = p.diskIOMetrics?.cumulativeLogicalWrites.converted(to: .megabytes).value { m["writes_mb"] = w.rounded() }
-            if let hist = p.applicationResponsivenessMetrics?.histogrammedApplicationHangTime {
-                var hangs = 0
-                let e = hist.bucketEnumerator
-                while let b = e.nextObject() as? MXHistogramBucket<UnitDuration> { hangs += b.bucketCount }
-                m["hangs"] = Double(hangs)
-            }
-            let version = p.latestApplicationVersion
-            DispatchQueue.main.async { Analytics.healthMetrics(version: version, metrics: m) }
         }
     }
 
