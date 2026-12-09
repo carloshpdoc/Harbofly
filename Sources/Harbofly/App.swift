@@ -172,6 +172,7 @@ struct CleanTarget: Identifiable {
         // O nome da pasta de uma worktree costuma ser o da branch: nunca vai pra telemetria.
         if isWorktree { return "worktree" }
         if url.path.contains("/Xcode/DerivedData/") { return "DerivedData" }
+        if AppUpdaterCache.matches(url.lastPathComponent) { return "AppUpdater" }
         return url.lastPathComponent
     }
     /// Dias desde a última atividade do projeto dono (só artifacts de dev;
@@ -740,7 +741,7 @@ final class DiskScanner: ObservableObject {
         // nuvem; por último os que varrem Containers/Application Support/pastas do
         // usuário (suscetíveis a wedge) — e esses com teto de tempo.
         run(scanDevelopment); run(scanDerivedData); run(scanLibrary)
-        run(scanDocker); run(scanCacheHome); run(scanStrayGit)
+        run(scanDocker); run(scanCacheHome); run(scanStrayGit); run(scanAppUpdaterCaches)
         run(scanDeviceSupportVersions); run(scanOrphanedLeftovers); run(scanGitBloat)
         run(scanWorktrees)
         run(scanTrash); run(scanVMDisks); run(scanUnrecognizedCaches)
@@ -1105,6 +1106,33 @@ final class DiskScanner: ObservableObject {
             if b > minBytes {
                 out.append(CleanTarget(url: item, label: item.lastPathComponent,
                                        detailKey: \.pkgCache, tier: .safe, bytes: b))
+            }
+        }
+        return out
+    }
+
+    /// Atualizações já baixadas de apps Electron/Squirrel em ~/Library/Caches:
+    /// `<bundle-id>.ShipIt` (Squirrel.Mac: Cursor, Slack, Discord…) e
+    /// `<app>-updater` (electron-updater: update.zip + pending/). Ficam pra trás
+    /// a cada atualização; o app baixa de novo se precisar. Pula as ShipIt
+    /// enquanto o processo ShipIt está instalando uma atualização agora.
+    private func scanAppUpdaterCaches() -> [CleanTarget] {
+        let caches = home.appendingPathComponent("Library/Caches")
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: caches, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+        ) else { return [] }
+        let shipItBusy = AppUpdaterCache.shipItRunning()
+        var out: [CleanTarget] = []
+        for item in items {
+            let name = item.lastPathComponent
+            guard AppUpdaterCache.matches(name),
+                  (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+            if shipItBusy && name.hasSuffix(AppUpdaterCache.shipItSuffix) { continue }
+            var newest: Date? = nil
+            let b = size(of: item, newest: &newest)
+            if b > minBytes {
+                out.append(CleanTarget(url: item, label: name, detailKey: \.appUpdaterCache,
+                                       tier: .safe, bytes: b, lastModified: newest))
             }
         }
         return out
@@ -1585,7 +1613,8 @@ final class DiskScanner: ObservableObject {
         var out: [(url: URL, bytes: Int64)] = []
         for item in items {
             let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            guard isDir, !known.contains(item.lastPathComponent) else { continue }
+            guard isDir, !known.contains(item.lastPathComponent),
+                  !AppUpdaterCache.matches(item.lastPathComponent) else { continue }
             let b = size(of: item)
             if b >= 500_000_000 { out.append((item, b)) }
         }
@@ -3808,5 +3837,29 @@ struct HarboflyApp: App {
             VolumesView(indexer: volumeIndexer, cross: crossVolume)
         }
         .defaultSize(width: 1100, height: 700)
+    }
+}
+
+/// Padrões de pasta de atualização baixada de apps (Squirrel.Mac / electron-updater).
+enum AppUpdaterCache {
+    static let shipItSuffix = ".ShipIt"
+    static let electronUpdaterSuffix = "-updater"
+
+    static func matches(_ name: String) -> Bool {
+        name.hasSuffix(shipItSuffix) || name.hasSuffix(electronUpdaterSuffix)
+    }
+
+    /// O instalador do Squirrel (processo `ShipIt`) está rodando = uma
+    /// atualização está sendo aplicada agora; não mexer nas pastas dele.
+    /// Na dúvida (pgrep falhou), trata como ocupado.
+    static func shipItRunning() -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        p.arguments = ["-x", "ShipIt"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return true }
+        p.waitUntilExit()
+        return p.terminationStatus != 1   // 1 = nenhum processo encontrado
     }
 }
