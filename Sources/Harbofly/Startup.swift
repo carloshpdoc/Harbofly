@@ -56,7 +56,11 @@ final class StartupManager: ObservableObject {
         do {
             if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
             try fm.moveItem(at: item.plistURL, to: dest)
-        } catch { return }
+        } catch {
+            Analytics.actionResult(on ? "startup_enable" : "startup_disable", ok: false)
+            return
+        }
+        Analytics.actionResult(on ? "startup_enable" : "startup_disable", ok: true, count: 1)
         // best-effort: aplica já nesta sessão (efeito pleno mesmo é no próximo login)
         launchctl(on ? "bootstrap" : "bootout", plist: dest)
         scan()

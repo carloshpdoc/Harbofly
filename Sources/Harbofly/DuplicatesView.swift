@@ -59,6 +59,7 @@ struct DuplicatesView: View {
             if done { scanner.justFinished = false; preselect() }
         }
         .onAppear { if !scanner.groups.isEmpty { hasScanned = true; preselect() } }
+        .onChange(of: confirming) { _, on in if on { Analytics.confirm("duplicates", "shown") } }
     }
 
     /// Pré-seleciona todas as cópias (nunca os originais).
@@ -317,6 +318,7 @@ struct DuplicatesView: View {
                     let perm = deletePermanently
                     selection.removeAll()
                     confirming = false
+                    Analytics.confirm("duplicates", "accepted")
                     scanner.delete(files, permanently: perm)
                 } label: {
                     Text(deletePermanently ? L10n.deletePermanentlyBtn : L10n.moveToTrash)

@@ -305,7 +305,7 @@ final class CrossVolumeScanner: ObservableObject {
                 CleanLog.record(bytes: freedFinal, count: removedFinal,
                                 byCategory: ["crossvolume": freedFinal], source: .crossvolume)
                 Analytics.duplicatesDeleted(mode: permanently ? "permanent" : "trash",
-                                            freedBytes: freedFinal, count: removedFinal)
+                                            freedBytes: freedFinal, count: removedFinal, origin: "crossvolume")
                 self.lastFreedBytes = freedFinal
                 self.lastSkipped = skippedFinal
                 self.deleting = false

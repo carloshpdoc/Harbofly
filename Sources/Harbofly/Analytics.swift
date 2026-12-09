@@ -19,7 +19,7 @@ import Foundation
 /// (`app.harbofly.demo`, usado pra gravar vídeos) nunca envia, pra não poluir
 /// as métricas. Enquanto o `GA4Config` estiver com placeholder, tudo fica inerte.
 enum Analytics {
-    private static var started = false
+    private(set) static var started = false
 
     // Identidade anônima e sessão (exigências do Measurement Protocol).
     private static let clientKey = "hf.analytics.clientID"
@@ -36,7 +36,7 @@ enum Analytics {
     /// anexadas a cada evento. Só metadados NÃO-identificáveis do próprio device
     /// (idioma, país, versão do macOS, modelo, tema), no espírito do TelemetryDeck.
     /// Nunca IP nem geolocalização — o país vem do `Locale` que o user configurou.
-    private static var userProps: [String: [String: String]] = [:]
+    static var userProps: [String: [String: String]] = [:]
 
     /// Só envia quando o GA4Config foi preenchido com valores reais.
     private static var configured: Bool {
@@ -80,6 +80,7 @@ enum Analytics {
         uiOpenedAt = Date()
         sessionID = String(Int(Date().timeIntervalSince1970))
         signal("ui_opened", background: false)
+        heartbeat(human: true)
     }
 
     /// Interface sumiu: manda o tempo real de uso (engajamento de verdade).
@@ -113,9 +114,11 @@ enum Analytics {
         // Aquisição: primeiro launch de todos, uma vez na vida do app.
         if !UserDefaults.standard.bool(forKey: Prefs.firstLaunchSent) {
             UserDefaults.standard.set(true, forKey: Prefs.firstLaunchSent)
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Prefs.firstLaunchTs)
             signal("app_first_launch")
         }
         signal("app_launched")
+        startProductSignals()
     }
 
     // MARK: eventos
@@ -358,10 +361,11 @@ enum Analytics {
                metrics: ["groups": Double(groups), "duration_ms": Double(durationMs)],
                floatValue: gb(reclaimableBytes))
     }
-    static func duplicatesDeleted(mode: String, freedBytes: Int64, count: Int) {
+    /// `origin`: aba Duplicatas ou janela Discos (antes eram indistinguíveis).
+    static func duplicatesDeleted(mode: String, freedBytes: Int64, count: Int, origin: String = "duplicates") {
         guard enabled else { return }
         signal("duplicates_deleted",
-               parameters: ["mode": mode],
+               parameters: ["mode": mode, "trigger": origin],
                metrics: ["count": Double(count)],
                floatValue: gb(freedBytes))
     }
@@ -578,7 +582,7 @@ enum Analytics {
 
     /// Metadados de device/locale como user_properties do GA4 — coletados só do
     /// próprio Mac (Locale, ProcessInfo, sysctl), nunca IP ou geolocalização.
-    private static func collectUserProperties() -> [String: [String: String]] {
+    static func collectUserProperties() -> [String: [String: String]] {
         func p(_ v: String) -> [String: String] { ["value": v] }
         let appLang: String
         switch Lang.current {
@@ -613,6 +617,17 @@ enum Analytics {
             atPath: NSHomeDirectory() + "/Library/Safari")) != nil
         props["full_disk_access"] = p(fda ? "1" : "0")
         props["channel"] = p(env)
+        // Forma dos ajustes (só liga/desliga e escolhas de lista): "que % usa X".
+        let d = UserDefaults.standard
+        func onOff(_ key: String, default def: Bool) -> String {
+            (d.object(forKey: key) as? Bool ?? def) ? "1" : "0"
+        }
+        props["autoclean"] = p(onOff(Prefs.autoCleanEnabled, default: false))
+        props["notify"] = p(onOff(Prefs.notifyEnabled, default: true))
+        props["wt_reminder"] = p(onOff(Prefs.worktreeReminderEnabled, default: true))
+        props["login_item"] = p(d.bool(forKey: Prefs.loginItemOn) ? "1" : "0")
+        props["notif_perm"] = p(d.string(forKey: Prefs.notifPermission) ?? "unknown")
+        props["account"] = p(SessionStore.hasSession ? "1" : "0")
         return props
     }
 
@@ -633,7 +648,7 @@ enum Analytics {
     /// `session_id` + `engagement_time_msec` são exigidos pelo GA4 pra o evento
     /// contar como engajamento e aparecer nos relatórios. `floatValue` (GB) vai
     /// como o param numérico `gb`.
-    private static func signal(_ name: String, parameters: [String: String] = [:],
+    static func signal(_ name: String, parameters: [String: String] = [:],
                                metrics: [String: Double] = [:], floatValue: Double? = nil,
                                background: Bool? = nil, engagementMs: Int? = nil) {
         guard started, configured, let url = endpoint, !disabledForTesting else { return }

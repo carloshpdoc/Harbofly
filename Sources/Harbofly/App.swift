@@ -97,6 +97,12 @@ enum Prefs {
     static let runningVersion = "runningVersion"
     /// Silencia o analytics fora do bundle de produção (testes, gravação).
     static let analyticsDisabledForTesting = "analyticsDisabledForTesting"
+    /// Analytics de produto: quando foi o 1º launch, se a 1ª limpeza já foi
+    /// contada, estado do item de login e da permissão de notificações.
+    static let firstLaunchTs = "analyticsFirstLaunchTs"
+    static let firstCleanupSent = "analyticsFirstCleanupSent"
+    static let loginItemOn = "loginItemOn"
+    static let notifPermission = "notifPermission"
     // Oferta proativa de auto-clean: depois de N limpezas manuais, convida a
     // automatizar (mesma cadência de snooze crescente da doação).
     static let manualCleanCount = "manualCleanCount"
@@ -2023,6 +2029,7 @@ final class DiskScanner: ObservableObject {
         content.body = L10n.autoCleanNotifBody(size: fmt(freed), count: count)
         let req = UNNotificationRequest(identifier: "harbofly.autoclean", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)
+        Analytics.notification("autoclean", "sent")
     }
 
     // MARK: simuladores antigos
@@ -2031,6 +2038,7 @@ final class DiskScanner: ObservableObject {
     /// via `xcrun simctl delete unavailable`. Irreversível (não passa pela
     /// Lixeira) — a UI pede confirmação em dois cliques. Re-escaneia ao fim.
     func deleteUnavailableSimulators() {
+        Analytics.confirm("sims_unavailable", "accepted")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             // Conta os indisponíveis PRIMEIRO: o comando só apaga simuladores de
             // runtimes sumidos (órfãos). Se não há nenhum, ele roda mas libera
@@ -2079,6 +2087,7 @@ final class DiskScanner: ObservableObject {
     /// dias via `simctl runtime delete --notUsedSinceDays 30`. Seguro: nunca toca
     /// no runtime em uso. Conta antes com `--dry-run` pra dar feedback honesto.
     func deleteUnusedRuntimes() {
+        Analytics.confirm("runtimes_unused", "accepted")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             // Conta com dry-run só pro feedback; o delete real roda sempre (é
             // seguro — só apaga runtime parado 30+ dias) pra um parse falho do
@@ -2198,6 +2207,7 @@ final class DiskScanner: ObservableObject {
     /// Irreversível (a UI confirma em dois cliques). Conta como apagado só se
     /// o runtime sumiu da lista ou entrou em remoção — não basta o exit code.
     func deleteRuntimes(_ ids: [String]) {
+        Analytics.confirm("runtimes", "accepted")
         guard !ids.isEmpty else { return }
         // Tamanho e "nunca usado" lidos ANTES (depois o runtime some da lista).
         let before = Dictionary(uniqueKeysWithValues: simRuntimes.map { ($0.id, $0) })
@@ -2289,6 +2299,7 @@ final class DiskScanner: ObservableObject {
     /// Atualiza a lista e re-escaneia ao fim.
     func deleteSimulators(_ udids: [String]) {
         guard !udids.isEmpty else { return }
+        Analytics.confirm("sims", "accepted")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let before = self?.simulatorDevicesBytes() ?? 0
             let p = Process()
@@ -2320,15 +2331,20 @@ final class DiskScanner: ObservableObject {
     /// Esvazia a Lixeira de verdade — mover pra Lixeira só libera espaço aqui.
     /// Best-effort: mede antes e remove o conteúdo (ignora itens travados/em uso).
     func emptyTrash() {
+        Analytics.confirm("trash", "accepted")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             let trash = self.home.appendingPathComponent(".Trash")
             let freed = self.size(of: trash)
             let fm = FileManager.default
+            var removed = 0, failed = 0
             if let items = try? fm.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil, options: []) {
-                for item in items { try? fm.removeItem(at: item) }
+                for item in items {
+                    if (try? fm.removeItem(at: item)) != nil { removed += 1 } else { failed += 1 }
+                }
             }
             DispatchQueue.main.async {
+                Analytics.actionResult("empty_trash", ok: failed == 0, count: removed, bytes: freed)
                 self.trashEmptiedBytes = freed
                 self.scan()
             }
@@ -2374,6 +2390,7 @@ final class DiskScanner: ObservableObject {
     /// osascript mostra o prompt nativo do macOS (o app não é sandboxed). O
     /// backup no HD externo do TM NÃO é tocado; só some o histórico local.
     func thinLocalSnapshots() {
+        Analytics.confirm("snapshots", "accepted")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let bytes = max(self?.purgeableBytes() ?? 0, 1_000_000_000)
             let script = "do shell script \"/usr/bin/tmutil thinlocalsnapshots / \(bytes) 4\" with administrator privileges"
@@ -2384,7 +2401,13 @@ final class DiskScanner: ObservableObject {
             p.standardError = Pipe()
             try? p.run()
             p.waitUntilExit()
-            DispatchQueue.main.async { self?.scan() }
+            // Status 1 do osascript costuma ser "usuário cancelou o pedido de senha".
+            let ok = p.terminationStatus == 0
+            let after = self?.localSnapshotDates().count ?? 0
+            DispatchQueue.main.async {
+                Analytics.actionResult("thin_snapshots", ok: ok, count: after)
+                self?.scan()
+            }
         }
     }
 
@@ -2482,6 +2505,7 @@ final class DiskScanner: ObservableObject {
         content.sound = .default
         let req = UNNotificationRequest(identifier: "harbofly.lowspace", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)
+        Analytics.notification("disk_low", "sent")
     }
 }
 
@@ -2656,6 +2680,7 @@ struct ContentView: View {
         .frame(width: 470)
         .onAppear {
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
+            UserDefaults.standard.set(launchAtLogin, forKey: Prefs.loginItemOn)
             Analytics.paneSwitched(to: "cleaner")
             ScanLog.record()   // o usuário abriu a janela: conta como uso (máx 1/h)
             if scanner.targets.isEmpty { scanner.scan(trigger: "open") }
@@ -2674,6 +2699,7 @@ struct ContentView: View {
             Analytics.paneSwitched(to: name)     // tempo em cada aba
             if p == .duplicates { Analytics.featureUsed("duplicates") }
             else if p == .stats { Analytics.featureUsed("history") }
+            else if p == .startup { Analytics.featureUsed("startup") }
         }
         .onChange(of: autoCleanEnabled) { _, _ in reportAutoCleanConfig() }
         .onChange(of: autoCleanTrigger) { _, _ in reportAutoCleanConfig() }
@@ -2683,6 +2709,17 @@ struct ContentView: View {
             Analytics.uiChanged(kind: "wt_reminder", value: on ? "on" : "off")
         }
         .onChange(of: worktreeIdleDays) { _, d in Analytics.uiChanged(kind: "idle_days", value: "\(d)") }
+        .onChange(of: notifyEnabled) { _, on in Analytics.settingChanged("disk_alert", on ? "on" : "off") }
+        .onChange(of: notifyThreshold) { _, t in Analytics.settingChanged("disk_alert_pct", Analytics.percentBucket(t)) }
+        .onChange(of: language) { _, l in Analytics.settingChanged("language", l) }
+        .onChange(of: autoCleanMinBytes) { _, b in Analytics.settingChanged("autoclean_min_gb", "\(b / 1_000_000_000)") }
+        .onChange(of: confirming) { _, on in if on { Analytics.confirm(confirmingSource == .quick ? "quick" : "cleaner", "shown") } }
+        .onChange(of: confirmingSimDelete) { _, on in if on { Analytics.confirm("sims_unavailable", "shown") } }
+        .onChange(of: confirmingRuntimeDelete) { _, on in if on { Analytics.confirm("runtimes_unused", "shown") } }
+        .onChange(of: confirmingEmptyTrash) { _, on in if on { Analytics.confirm("trash", "shown") } }
+        .onChange(of: confirmingThinSnapshots) { _, on in if on { Analytics.confirm("snapshots", "shown") } }
+        .onChange(of: confirmingSimSpecificDelete) { _, on in if on { Analytics.confirm("sims", "shown") } }
+        .onChange(of: confirmingRuntimeSpecificDelete) { _, on in if on { Analytics.confirm("runtimes", "shown") } }
         .onChange(of: cleanerSort) { _, s in Analytics.uiChanged(kind: "sort", value: "\(s)") }
         .onChange(of: scanner.justCleaned) { _, cleaned in
             guard cleaned else { return }
@@ -2706,6 +2743,7 @@ struct ContentView: View {
     }
 
     private func reportAutoCleanConfig() {
+        Analytics.userProps = Analytics.collectUserProperties()
         Analytics.autoCleanConfigured(enabled: autoCleanEnabled, trigger: autoCleanTrigger,
                                       scope: autoCleanScope, worktrees: autoCleanWorktrees)
     }
@@ -2714,9 +2752,12 @@ struct ContentView: View {
         do {
             if enabled { try SMAppService.mainApp.register() }
             else { try SMAppService.mainApp.unregister() }
+            UserDefaults.standard.set(enabled, forKey: Prefs.loginItemOn)
+            Analytics.settingChanged("login_item", enabled ? "on" : "off")
         } catch {
             // reverte o toggle pro estado real se falhar
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
+            Analytics.failure("login_item", reason: enabled ? "register" : "unregister")
         }
     }
 
@@ -2885,6 +2926,7 @@ struct ContentView: View {
                     selection.removeAll()
                     confirming = false
                     manualCleanCount += 1 // alimenta a oferta proativa de auto-clean
+                    Analytics.confirm(confirmingSource == .quick ? "quick" : "cleaner", "accepted")
                     scanner.delete(items, permanently: perm, source: confirmingSource)
                 } label: {
                     Text(deletePermanently ? L10n.deletePermanentlyBtn : L10n.moveToTrash)
@@ -4125,7 +4167,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory) // menu bar only, sem dock
         UNUserNotificationCenter.current().delegate = self
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            DispatchQueue.main.async { Analytics.notificationPermission(granted: granted) }
+        }
         Analytics.bootstrap()
         // Marca "rodando": se ainda estiver lá no próximo launch, o app não
         // fechou normalmente (travou, foi forçado a sair, Mac desligou).
@@ -4195,11 +4239,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        if response.notification.request.identifier == DiskScanner.worktreeReminderID {
+        let id = response.notification.request.identifier
+        if id == DiskScanner.worktreeReminderID {
             DispatchQueue.main.async {
                 Analytics.worktreeReminder("opened")
                 MainWindowRequester.shared.pending = true
             }
+        } else {
+            let kind = id == "harbofly.lowspace" ? "disk_low" : (id == "harbofly.autoclean" ? "autoclean" : "other")
+            DispatchQueue.main.async { Analytics.notification(kind, "opened") }
         }
         completionHandler()
     }

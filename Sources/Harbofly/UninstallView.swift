@@ -128,6 +128,7 @@ struct UninstallView: View {
             isPresented: $confirming, titleVisibility: .visible
         ) {
             Button(L10n.moveToTrash) {
+                Analytics.confirm("uninstall", "accepted")
                 scanner.uninstall(selectedApps)
                 selection.removeAll()
             }
@@ -136,8 +137,10 @@ struct UninstallView: View {
             Text(L10n.uninstallConfirmNote)
         }
         .onAppear {
+            Analytics.featureUsed("uninstall")
             if !scanner.scannedOnce && !scanner.scanning { scanner.scan() }
         }
+        .onChange(of: confirming) { _, on in if on { Analytics.confirm("uninstall", "shown") } }
     }
 
     /// "Fabricante · Categoria · N rastros" (só as partes que existem).

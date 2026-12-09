@@ -53,7 +53,12 @@ struct VolumesView: View {
                 .frame(minWidth: 620)
         }
         .frame(minWidth: 900, minHeight: 560)
-        .onAppear(perform: reloadVolumes)
+        .onAppear {
+            Analytics.featureUsed("volumes")
+            reloadVolumes()
+        }
+        .onChange(of: mode) { _, m in Analytics.uiChanged(kind: "volumes_mode", value: "\(m)") }
+        .onChange(of: confirming) { _, on in if on { Analytics.confirm("crossvolume", "shown") } }
         .overlay { if confirming { confirmOverlay } }
     }
 
@@ -589,7 +594,8 @@ struct VolumesView: View {
                     quote(r.source.keeperURL.path), quote(r.keeperVolume),
                     r.atRisk ? "yes" : "no"].joined(separator: ",") + "\n"
         }
-        try? csv.data(using: .utf8)?.write(to: url)
+        let ok = (try? csv.data(using: .utf8)?.write(to: url)) != nil
+        Analytics.actionResult("volumes_csv", ok: ok, count: sortedRows.count)
     }
 
     private func quote(_ s: String) -> String {
@@ -646,6 +652,7 @@ struct VolumesView: View {
                     let perm = (selectedVolume?.trashSupported == true) ? deletePermanently : true
                     selection.removeAll()
                     confirming = false
+                    Analytics.confirm("crossvolume", "accepted")
                     cross.delete(rows, permanently: perm)
                 } label: {
                     Text(selectedVolume?.trashSupported == true && !deletePermanently

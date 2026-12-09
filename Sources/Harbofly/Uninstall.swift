@@ -73,6 +73,7 @@ final class AppUninstaller: ObservableObject {
             }
             if failed > 0 { Analytics.failure("uninstall", reason: "trash_failed", count: failed) }
             let freedFinal = freed
+            Analytics.actionResult("uninstall", ok: failed == 0, count: appCount, bytes: freed)
             DispatchQueue.main.async {
                 CleanLog.record(bytes: freedFinal, count: appCount, byCategory: ["uninstall": freedFinal], source: .uninstall)
                 self?.lastFreedBytes = freedFinal

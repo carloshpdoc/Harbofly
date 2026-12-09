@@ -115,6 +115,9 @@ enum SessionStore {
         return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
 
+    /// Há sessão guardada? (sem ler o conteúdo; usado pelo analytics: só 0/1)
+    static var hasSession: Bool { load() != nil }
+
     static func clear() {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                 kSecAttrService as String: service, kSecAttrAccount as String: account]
