@@ -112,13 +112,14 @@ enum CLI {
                 print("trashed:  \(pad(fmt(t.bytes)))  \(t.displayLabel)")
                 freed += t.bytes
                 cleaned += 1
-                byCategory[t.url.lastPathComponent, default: 0] += t.bytes
+                // Categoria genérica (nunca o nome da pasta: no DerivedData ele é o do projeto).
+                byCategory[t.category, default: 0] += t.bytes
             } else {
                 print("FAILED:   \(t.displayLabel) — \(t.url.path)")
             }
         }
         // Mesmo histórico/total da UI (mesmo domínio de defaults do .app).
-        if !dryRun { CleanLog.record(bytes: freed, count: cleaned, byCategory: byCategory) }
+        if !dryRun { CleanLog.record(bytes: freed, count: cleaned, byCategory: byCategory, source: .cli) }
         print(dryRun ? "\nWould move \(fmt(freed)) to the Trash."
                      : "\nMoved \(fmt(freed)) to the Trash (recoverable until you empty it).")
         if targets.contains(where: { $0.isDocker }) {
@@ -186,7 +187,7 @@ enum CLI {
                 if ok { freed += f.size; n += 1 }
             }
         }
-        CleanLog.record(bytes: freed, count: n, byCategory: ["duplicates": freed])
+        CleanLog.record(bytes: freed, count: n, byCategory: ["duplicates": freed], source: .cli)
         print(permanent
               ? "Deleted \(n) file(s), freed \(fmt(freed))."
               : "Moved \(n) file(s) to the Trash, freed \(fmt(freed)) (recoverable).")
@@ -380,7 +381,7 @@ enum CLI {
                 : (try? FileManager.default.trashItem(at: row.url, resultingItemURL: nil)) != nil
             if ok { freed += row.size; n += 1 } else { skipped += 1 }
         }
-        CleanLog.record(bytes: freed, count: n, byCategory: ["crossvolume": freed])
+        CleanLog.record(bytes: freed, count: n, byCategory: ["crossvolume": freed], source: .cli)
         print(permanent
               ? "\nDeleted \(n) file(s), freed \(fmt(freed))."
               : "\nMoved \(n) file(s) to the Trash, freed \(fmt(freed)) (recoverable).")

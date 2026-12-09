@@ -82,6 +82,8 @@ enum Prefs {
     /// Snapshots do tamanho da paisagem por categoria (ver SizeLog): base pra
     /// detecção de crescimento ("X apareceu / cresceu +Y desde…").
     static let sizeHistory = "sizeHistory"
+    /// Timestamps dos scans (ver ScanLog): "quando você usa" no resumo do ano.
+    static let scanHistory = "scanHistory"
     // Oferta proativa de auto-clean: depois de N limpezas manuais, convida a
     // automatizar (mesma cadência de snooze crescente da doação).
     static let manualCleanCount = "manualCleanCount"
@@ -547,8 +549,8 @@ final class DiskScanner: ObservableObject {
     /// (recuperável, mas o espaço só é liberado ao esvaziar a Lixeira);
     /// `true` remove de vez, liberando o espaço na hora.
     /// Itens read-only (tier informativo) são ignorados por segurança.
-    /// `source` ("manual" | "auto") só alimenta o analytics de worktrees.
-    func delete(_ items: [CleanTarget], permanently: Bool, source: String = "manual") {
+    /// `source` vai pro histórico (CleanLog) e pro analytics de worktrees.
+    func delete(_ items: [CleanTarget], permanently: Bool, source: CleanSource = .manual) {
         let deletable = items.filter { !$0.tier.isReadOnly }
         guard !deletable.isEmpty else { return }
         deleting = true
@@ -676,9 +678,9 @@ final class DiskScanner: ObservableObject {
             let wt = (wtOK, wtLocked, wtDirty, wtOther, wtPruned, wtFreed)
             let failed = anyFailed, failReason = firstReason, failCategory = firstFailedCategory
             DispatchQueue.main.async {
-                CleanLog.record(bytes: freedFinal, count: countFinal, byCategory: categories)
+                CleanLog.record(bytes: freedFinal, count: countFinal, byCategory: categories, source: source)
                 if !undoFinal.isEmpty { self?.worktreeUndo = undoFinal }
-                Analytics.worktreesRemoved(source: source, ok: wt.0, refusedLocked: wt.1, refusedDirty: wt.2,
+                Analytics.worktreesRemoved(source: source.rawValue, ok: wt.0, refusedLocked: wt.1, refusedDirty: wt.2,
                                            refusedOther: wt.3, pruned: wt.4, freedBytes: wt.5)
                 self?.lastFreedBytes = freedFinal
                 self?.lastDeletePermanent = permanently
@@ -1987,7 +1989,7 @@ final class DiskScanner: ObservableObject {
         Analytics.autoCleanRan(trigger: d.string(forKey: Prefs.autoCleanTrigger) ?? "daily",
                                scope: scope, freedBytes: total, itemCount: eligible.count)
         notifyAutoClean(freed: total, count: eligible.count)
-        delete(eligible, permanently: false, source: "auto")
+        delete(eligible, permanently: false, source: .auto)
     }
 
     private func notifyAutoClean(freed: Int64, count: Int) {
@@ -2025,7 +2027,7 @@ final class DiskScanner: ObservableObject {
             }
             let freedFinal = freed
             DispatchQueue.main.async {
-                CleanLog.record(bytes: freedFinal, count: count, byCategory: ["simulators": freedFinal])
+                CleanLog.record(bytes: freedFinal, count: count, byCategory: ["simulators": freedFinal], source: .simulators)
                 self?.simDeleteDone = count
                 if count > 0 { self?.scan() }
             }
@@ -2208,7 +2210,7 @@ final class DiskScanner: ObservableObject {
             let runtimes = self?.collectRuntimes() ?? []
             let result = (ok: ok, failed: failed, freed: freed, neverUsed: neverUsed)
             DispatchQueue.main.async {
-                CleanLog.record(bytes: result.freed, count: result.ok, byCategory: ["simRuntimes": result.freed])
+                CleanLog.record(bytes: result.freed, count: result.ok, byCategory: ["simRuntimes": result.freed], source: .runtimes)
                 Analytics.runtimesDeleted(ok: result.ok, failed: result.failed,
                                           neverUsed: result.neverUsed, freedBytes: result.freed)
                 self?.runtimeSpecificDeleteDone = (ok, failed, reason)
@@ -2275,7 +2277,7 @@ final class DiskScanner: ObservableObject {
             let freed = max(0, before - (self?.simulatorDevicesBytes() ?? before))
             let refreshed = self?.collectSimulators() ?? []
             DispatchQueue.main.async {
-                CleanLog.record(bytes: freed, count: ok ? udids.count : 0, byCategory: ["simulators": freed])
+                CleanLog.record(bytes: freed, count: ok ? udids.count : 0, byCategory: ["simulators": freed], source: .simulators)
                 self?.simSpecificDeleteDone = ok ? udids.count : 0
                 self?.simulators = refreshed
                 if ok { self?.scan() }
@@ -2477,6 +2479,8 @@ struct ContentView: View {
     @AppStorage(Prefs.tierOrder) private var tierOrder = ""
     @State private var tierDropTarget: Tier? = nil
     @State private var confirming = false
+    /// Origem da exclusão em confirmação: a faixa de limpeza rápida ou a seleção manual.
+    @State private var confirmingSource: CleanSource = .manual
     /// Lista "o que sai" aberta na faixa de limpeza rápida.
     @State private var quickCleanListOpen = false
     @State private var confirmingSimDelete = false
@@ -2612,6 +2616,7 @@ struct ContentView: View {
         .onAppear {
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
             Analytics.paneSwitched(to: "cleaner")
+            ScanLog.record()   // o usuário abriu a janela: conta como uso (máx 1/h)
             if scanner.targets.isEmpty { scanner.scan() }
         }
         .onReceive(timer) { _ in scanner.scan() }
@@ -2831,7 +2836,7 @@ struct ContentView: View {
                     selection.removeAll()
                     confirming = false
                     manualCleanCount += 1 // alimenta a oferta proativa de auto-clean
-                    scanner.delete(items, permanently: perm)
+                    scanner.delete(items, permanently: perm, source: confirmingSource)
                 } label: {
                     Text(deletePermanently ? L10n.deletePermanentlyBtn : L10n.moveToTrash)
                         .frame(maxWidth: .infinity)
@@ -3377,7 +3382,7 @@ struct ContentView: View {
                 Button(L10n.quickCleanButton(fmt(safeBytes))) {
                     Analytics.quickClean("clicked")
                     selection = Set(safeTargets.map { $0.id })
-                    startDeleteConfirmation()
+                    startDeleteConfirmation(source: .quick)
                 }
                 .buttonStyle(.borderedProminent).tint(.green)
             }
@@ -3435,7 +3440,8 @@ struct ContentView: View {
     }
 
     /// Abre o diálogo de confirmação da exclusão com a seleção atual.
-    private func startDeleteConfirmation() {
+    private func startDeleteConfirmation(source: CleanSource = .manual) {
+        confirmingSource = source
         Analytics.deleteClicked(mode: deletePermanently ? "permanent" : "trash",
                                 itemCount: selection.count)
         let cats = Dictionary(grouping: selectedTargets, by: { $0.category })

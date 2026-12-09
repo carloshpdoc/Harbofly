@@ -189,7 +189,7 @@ final class DuplicateScanner: ObservableObject {
                     return g.files.count >= 2 ? g : nil
                 }
                 CleanLog.record(bytes: freedFinal, count: deleted.count,
-                                byCategory: ["duplicates": freedFinal])
+                                byCategory: ["duplicates": freedFinal], source: .duplicates)
                 Analytics.duplicatesDeleted(mode: permanently ? "permanent" : "trash",
                                             freedBytes: freedFinal, count: deleted.count)
                 self.lastFreedBytes = freedFinal
@@ -240,7 +240,7 @@ final class DuplicateScanner: ObservableObject {
                     g.files.removeAll { cloned.contains($0.id) }
                     return g.files.count >= 2 ? g : nil
                 }
-                CleanLog.record(bytes: measured, count: cloned.count, byCategory: ["duplicates_clone": measured])
+                CleanLog.record(bytes: measured, count: cloned.count, byCategory: ["duplicates_clone": measured], source: .clone)
                 Analytics.duplicatesCloned(count: cloned.count, skipped: skipped, failed: failed,
                                            estimatedBytes: estimated, measuredBytes: measured)
                 if skipped + failed > 0 { Analytics.failure("clone", reason: firstProblem) }

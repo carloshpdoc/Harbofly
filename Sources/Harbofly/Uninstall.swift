@@ -72,7 +72,7 @@ final class AppUninstaller: ObservableObject {
             }
             let freedFinal = freed
             DispatchQueue.main.async {
-                CleanLog.record(bytes: freedFinal, count: appCount, byCategory: ["uninstall": freedFinal])
+                CleanLog.record(bytes: freedFinal, count: appCount, byCategory: ["uninstall": freedFinal], source: .uninstall)
                 self?.lastFreedBytes = freedFinal
                 self?.justFinished = true
                 self?.deleting = false

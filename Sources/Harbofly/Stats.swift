@@ -1,47 +1,92 @@
 import Foundation
 
+/// De onde veio uma limpeza. Gravado em cada entrada do CleanLog: alimenta o
+/// resumo do ano ("a limpeza automática trabalhou N vezes") e o sync da conta.
+enum CleanSource: String, CaseIterable {
+    case manual, quick, auto, duplicates, clone, uninstall, simulators, runtimes, crossvolume, cli
+}
+
 /// Registro persistente de cada limpeza (manual, automática, duplicatas e CLI).
 /// Fonte única do painel de histórico: quem limpa chama `record(...)`, que
 /// também mantém o total acumulado (`Prefs.totalFreedBytes`).
 enum CleanLog {
-    struct Entry {
+    struct Entry: Equatable {
+        /// Identificador estável da entrada (dedup no sync entre Macs).
+        let id: String
         let ts: Double
         let bytes: Int64
         let count: Int
         /// Bytes por categoria genérica (só as top 5 de cada limpeza).
         let cats: [String: Int64]
+        let source: CleanSource
     }
 
     /// Teto generoso: ~1 KB por entrada, anos de uso sem pesar no defaults.
     static let maxEntries = 1000
+    /// Categorias guardadas por entrada (as maiores).
+    static let maxCategoriesPerEntry = 5
 
-    static func record(bytes: Int64, count: Int, byCategory: [String: Int64]) {
+    static func record(bytes: Int64, count: Int, byCategory: [String: Int64], source: CleanSource,
+                       now: Double = Date().timeIntervalSince1970,
+                       defaults d: UserDefaults = .standard) {
         guard bytes > 0 else { return }
-        let d = UserDefaults.standard
         d.set(Int(d.integer(forKey: Prefs.totalFreedBytes)) + Int(bytes),
               forKey: Prefs.totalFreedBytes)
         var cats: [String: Double] = [:]
-        for (k, v) in byCategory.sorted(by: { $0.value > $1.value }).prefix(5) {
+        for (k, v) in byCategory.sorted(by: { $0.value > $1.value }).prefix(maxCategoriesPerEntry) {
             cats[k] = Double(v)
         }
         var hist = d.array(forKey: Prefs.cleanHistory) as? [[String: Any]] ?? []
-        hist.insert(["ts": Date().timeIntervalSince1970,
+        hist.insert(["id": UUID().uuidString,
+                     "ts": now,
                      "bytes": Double(bytes),
                      "count": count,
-                     "cats": cats], at: 0)
+                     "cats": cats,
+                     "src": source.rawValue], at: 0)
         d.set(Array(hist.prefix(maxEntries)), forKey: Prefs.cleanHistory)
     }
 
-    /// Entradas mais novas primeiro.
-    static func entries() -> [Entry] {
-        let hist = UserDefaults.standard.array(forKey: Prefs.cleanHistory) as? [[String: Any]] ?? []
+    /// Entradas mais novas primeiro. Entradas gravadas antes da 1.18 não têm
+    /// `id` nem `src`: o id é derivado do timestamp (estável entre leituras) e a
+    /// origem fica "manual" (antes da 1.18 o app não distinguia).
+    static func entries(defaults d: UserDefaults = .standard) -> [Entry] {
+        let hist = d.array(forKey: Prefs.cleanHistory) as? [[String: Any]] ?? []
         return hist.compactMap { e in
             guard let ts = e["ts"] as? Double, let bytes = e["bytes"] as? Double else { return nil }
             let cats = (e["cats"] as? [String: Double] ?? [:]).mapValues { Int64($0) }
-            return Entry(ts: ts, bytes: Int64(bytes),
+            let id = (e["id"] as? String) ?? legacyID(ts: ts)
+            let source = (e["src"] as? String).flatMap(CleanSource.init(rawValue:)) ?? .manual
+            return Entry(id: id, ts: ts, bytes: Int64(bytes),
                          count: (e["count"] as? Int) ?? Int(e["count"] as? Double ?? 0),
-                         cats: cats)
+                         cats: cats, source: source)
         }
+    }
+
+    /// Id determinístico de uma entrada antiga (sem `id` gravado).
+    static func legacyID(ts: Double) -> String {
+        "legacy-\(Int64((ts * 1000).rounded()))"
+    }
+}
+
+/// Momentos em que o usuário abriu a janela do app (não só quando limpou):
+/// base de "horas e dias em que você usa" no resumo do ano. Local, sem nada
+/// além do timestamp.
+enum ScanLog {
+    static let maxEntries = 2000
+    /// No máx 1 registro por hora — vários scans seguidos contam uma vez.
+    static let minInterval = 3_600.0
+
+    static func record(now: Double = Date().timeIntervalSince1970,
+                       defaults d: UserDefaults = .standard) {
+        var raw = d.array(forKey: Prefs.scanHistory) as? [Double] ?? []
+        if let last = raw.first, now - last < minInterval { return }
+        raw.insert(now, at: 0)
+        d.set(Array(raw.prefix(maxEntries)), forKey: Prefs.scanHistory)
+    }
+
+    /// Mais novos primeiro.
+    static func timestamps(defaults d: UserDefaults = .standard) -> [Double] {
+        d.array(forKey: Prefs.scanHistory) as? [Double] ?? []
     }
 }
 
