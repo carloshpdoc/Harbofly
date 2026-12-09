@@ -157,6 +157,13 @@ enum Analytics {
         ], floatValue: Double(item.footprint) / 1e9)
     }
 
+    /// Conta opcional: só a ação (code_sent, signed_in, signed_out, deleted,
+    /// marketing_opt_in/out, prompt_shown). Nunca e-mail nem id de usuário.
+    static func account(_ action: String) {
+        guard enabled, started else { return }
+        signal("account", parameters: ["action": action])
+    }
+
     static func feedbackOpened() {
         guard enabled else { return }
         signal("feedback_opened")
@@ -513,7 +520,7 @@ enum Analytics {
 
     /// Modelo do Mac (ex.: "Mac15,3") via sysctl — só o identificador de hardware,
     /// nunca serial nem nada que ligue a uma pessoa.
-    private static func macModel() -> String? {
+    static func macModel() -> String? {
         var size = 0
         guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 0 else { return nil }
         var buf = [CChar](repeating: 0, count: size)

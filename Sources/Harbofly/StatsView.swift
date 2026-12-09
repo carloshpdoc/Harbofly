@@ -51,6 +51,7 @@ func showSharePicker(_ items: [Any]) {
 /// Estatísticas de tudo que o app já limpou, com o número que importa —
 /// quanto isso custaria em SSD da Apple — e um recap compartilhável.
 struct StatsView: View {
+    @ObservedObject var account: AccountManager
     /// Abre o resumo do ano (overlay da janela principal).
     var openYearRecap: (YearRecap) -> Void = { _ in }
     // Re-renderiza quando uma limpeza atualiza o total ou quando o idioma muda.
@@ -161,6 +162,8 @@ struct StatsView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+
+            if AccountFeature.enabled { AccountSection(account: account) }
         }
     }
 
@@ -373,6 +376,6 @@ extension YearRecap {
     /// Recap da temporada atual (dez do ano / jan seguinte) a partir do histórico local.
     static func current(now: Date = Date()) -> YearRecap? {
         guard let y = seasonYear(now: now) else { return nil }
-        return compute(year: y, entries: CleanLog.entries(), scans: ScanLog.timestamps())
+        return compute(year: y, entries: CleanLog.allEntries(), scans: ScanLog.timestamps())
     }
 }

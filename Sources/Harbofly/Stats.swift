@@ -44,14 +44,27 @@ enum CleanLog {
                      "cats": cats,
                      "src": source.rawValue], at: 0)
         d.set(Array(hist.prefix(maxEntries)), forKey: Prefs.cleanHistory)
+        NotificationCenter.default.post(name: didChange, object: nil)
     }
 
-    /// Entradas mais novas primeiro. Entradas gravadas antes da 1.18 não têm
-    /// `id` nem `src`: o id é derivado do timestamp (estável entre leituras) e a
-    /// origem fica "manual" (antes da 1.18 o app não distinguia).
+    /// Avisado quando o histórico muda (limpeza nova ou sync), pro sync e a UI.
+    static let didChange = Notification.Name("harbofly.cleanLogDidChange")
+
+    /// Entradas deste Mac, mais novas primeiro.
     static func entries(defaults d: UserDefaults = .standard) -> [Entry] {
-        let hist = d.array(forKey: Prefs.cleanHistory) as? [[String: Any]] ?? []
-        return hist.compactMap { e in
+        parse(d.array(forKey: Prefs.cleanHistory) as? [[String: Any]] ?? [])
+    }
+
+    /// Deste Mac + dos outros Macs da conta (vazio sem conta), mais novas primeiro.
+    static func allEntries(defaults d: UserDefaults = .standard) -> [Entry] {
+        (entries(defaults: d) + RemoteLog.entries(defaults: d)).sorted { $0.ts > $1.ts }
+    }
+
+    /// Entradas gravadas antes da 1.18 não têm `id` nem `src`: o id é derivado
+    /// do timestamp (estável entre leituras) e a origem fica "manual" (antes da
+    /// 1.18 o app não distinguia).
+    static func parse(_ hist: [[String: Any]]) -> [Entry] {
+        hist.compactMap { e in
             guard let ts = e["ts"] as? Double, let bytes = e["bytes"] as? Double else { return nil }
             let cats = (e["cats"] as? [String: Double] ?? [:]).mapValues { Int64($0) }
             let id = (e["id"] as? String) ?? legacyID(ts: ts)
@@ -62,9 +75,11 @@ enum CleanLog {
         }
     }
 
+    static let legacyPrefix = "legacy-"
+
     /// Id determinístico de uma entrada antiga (sem `id` gravado).
     static func legacyID(ts: Double) -> String {
-        "legacy-\(Int64((ts * 1000).rounded()))"
+        "\(legacyPrefix)\(Int64((ts * 1000).rounded()))"
     }
 }
 
@@ -188,8 +203,10 @@ struct CleanStats {
     var savedMoney: Double { Double(totalBytes) * SSDPricing.perByte }
 
     static func compute() -> CleanStats {
-        let entries = CleanLog.entries()
+        let entries = CleanLog.allEntries()
+        // Total vitalício deste Mac + o histórico dos outros Macs da conta.
         let total = Int64(UserDefaults.standard.integer(forKey: Prefs.totalFreedBytes))
+            + RemoteLog.entries().reduce(Int64(0)) { $0 + $1.bytes }
         let now = Date().timeIntervalSince1970
         var villains: [String: Int64] = [:]
         var weekly = [Int64](repeating: 0, count: 12)

@@ -86,6 +86,13 @@ enum Prefs {
     static let scanHistory = "scanHistory"
     /// Ano do resumo cujo convite já foi aberto ou dispensado (mostra 1x por ano).
     static let recapPromptYear = "recapPromptYear"
+    /// Conta opcional: id deste Mac na conta, ids de limpezas já enviados e o
+    /// histórico baixado dos outros Macs (ver Sync.swift).
+    static let syncDeviceID = "syncDeviceID"
+    static let syncSentIDs = "syncSentIDs"
+    static let remoteCleanHistory = "remoteCleanHistory"
+    /// Liga a conta antes do lançamento (só pra testar no bundle de dev).
+    static let accountEnabled = "accountEnabled"
     // Oferta proativa de auto-clean: depois de N limpezas manuais, convida a
     // automatizar (mesma cadência de snooze crescente da doação).
     static let manualCleanCount = "manualCleanCount"
@@ -2473,6 +2480,7 @@ struct ContentView: View {
     @ObservedObject var uninstaller: AppUninstaller
     @ObservedObject var startup: StartupManager
     @ObservedObject var processes: DevProcessesManager
+    @ObservedObject var account: AccountManager
     @Environment(\.openWindow) private var openWindow
     @State private var pane: Pane = .cleaner
     @State private var selection = Set<UUID>()
@@ -2611,7 +2619,7 @@ struct ContentView: View {
                 } else if pane == .processes {
                     DevProcessesView(manager: processes)
                 } else {
-                    StatsView(openYearRecap: { yearRecap = $0 })
+                    StatsView(account: account, openYearRecap: { yearRecap = $0 })
                 }
             }
             .padding(12)
@@ -4219,6 +4227,7 @@ struct HarboflyApp: App {
     @StateObject private var uninstaller = AppUninstaller()
     @StateObject private var startup = StartupManager()
     @StateObject private var processes = DevProcessesManager()
+    @StateObject private var account = AccountManager()
     // Também compartilhados entre as cenas: fechar e reabrir a janela "Discos"
     // não joga fora o resultado de uma varredura que levou minutos.
     @StateObject private var volumeIndexer = VolumeIndexer()
@@ -4226,7 +4235,7 @@ struct HarboflyApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            ContentView(scanner: scanner, updater: updater, duplicates: duplicates, uninstaller: uninstaller, startup: startup, processes: processes)
+            ContentView(scanner: scanner, updater: updater, duplicates: duplicates, uninstaller: uninstaller, startup: startup, processes: processes, account: account)
         } label: {
             MenuBarLabel(scanner: scanner)
         }
@@ -4235,7 +4244,7 @@ struct HarboflyApp: App {
         Window(AppInfo.name, id: AppInfo.mainWindowID) {
             // Abas mais baixas que a Limpeza não encolhem a janela na hora:
             // ancora o conteúdo no topo em vez de centralizar no espaço que sobra.
-            ContentView(scanner: scanner, updater: updater, duplicates: duplicates, uninstaller: uninstaller, startup: startup, processes: processes)
+            ContentView(scanner: scanner, updater: updater, duplicates: duplicates, uninstaller: uninstaller, startup: startup, processes: processes, account: account)
                 .fixedSize()
                 .frame(maxHeight: .infinity, alignment: .top)
         }
