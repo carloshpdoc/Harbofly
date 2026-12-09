@@ -51,6 +51,8 @@ func showSharePicker(_ items: [Any]) {
 /// Estatísticas de tudo que o app já limpou, com o número que importa —
 /// quanto isso custaria em SSD da Apple — e um recap compartilhável.
 struct StatsView: View {
+    /// Abre o resumo do ano (overlay da janela principal).
+    var openYearRecap: (YearRecap) -> Void = { _ in }
     // Re-renderiza quando uma limpeza atualiza o total ou quando o idioma muda.
     @AppStorage(Prefs.totalFreedBytes) private var totalFreedBytes = 0
     @AppStorage(Prefs.language) private var language = "system"
@@ -76,6 +78,16 @@ struct StatsView: View {
 
     private func content(_ stats: CleanStats) -> some View {
         VStack(spacing: 12) {
+            if let recap = YearRecap.current() {
+                Button {
+                    Analytics.yearRecap("opened", trigger: "history")
+                    openYearRecap(recap)
+                } label: {
+                    Label(L10n.recapTitle(recap.year), systemImage: "sparkles")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).tint(.teal)
+            }
             // Hero: o total da vida toda.
             VStack(spacing: 2) {
                 Text(fmt(stats.totalBytes))
@@ -198,5 +210,168 @@ struct StatsView: View {
             ? L10n.recapShareText(size: fmt(stats.totalBytes), usd: fmtMoney(stats.savedMoney))
             : L10n.shareText(fmt(stats.totalBytes))
         showSharePicker([image, text])
+    }
+}
+
+// MARK: - Resumo do ano
+
+/// Cartões do "Seu ano no Harbofly", um por vez, com compartilhamento no fim.
+/// Só mostra cartões com dado (sem limpeza automática, o cartão dela some).
+struct YearRecapView: View {
+    let recap: YearRecap
+    let close: () -> Void
+    @State private var page = 0
+    @AppStorage(Prefs.language) private var language = "system"
+
+    private enum Card: Hashable { case total, rhythm, biggest, villain, when, auto, profile }
+
+    private var cards: [Card] {
+        var c: [Card] = [.total, .rhythm, .biggest]
+        if recap.topCategory != nil { c.append(.villain) }
+        if recap.topWeekday != nil, recap.topHourBucket != nil { c.append(.when) }
+        if recap.autoCount > 0 { c.append(.auto) }
+        c.append(.profile)
+        return c
+    }
+
+    var body: some View {
+        let list = cards
+        let current = list[min(page, list.count - 1)]
+        return VStack(spacing: 16) {
+            HStack {
+                Text(L10n.recapTitle(recap.year)).font(.headline)
+                Spacer()
+                Button { close() } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+            }
+            card(current)
+                .frame(maxWidth: .infinity, minHeight: 230)
+                .padding(16)
+                .background(LinearGradient(colors: [Color.teal.opacity(0.22), Color.green.opacity(0.10)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 14))
+                .id(current)
+                .transition(.opacity)
+            HStack(spacing: 6) {
+                ForEach(0..<list.count, id: \.self) { i in
+                    Circle().fill(i == page ? Color.teal : Color.secondary.opacity(0.35))
+                        .frame(width: 6, height: 6)
+                }
+            }
+            HStack {
+                Button(L10n.recapBack) { go(page - 1) }.disabled(page == 0)
+                Spacer()
+                if page < list.count - 1 {
+                    Button(L10n.recapNext) { go(page + 1) }.buttonStyle(.borderedProminent)
+                } else {
+                    Button { share() } label: {
+                        Label(L10n.recapShareMine, systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 420)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .shadow(radius: 24)
+    }
+
+    private func go(_ p: Int) {
+        withAnimation(.easeInOut(duration: 0.2)) { page = max(0, min(p, cards.count - 1)) }
+        Analytics.yearRecap("card", trigger: "\(page + 1)")
+    }
+
+    @ViewBuilder private func card(_ c: Card) -> some View {
+        switch c {
+        case .total:
+            big(fmt(recap.totalBytes), L10n.recapFreed,
+                [moneyLine, L10n.recapHistoryStarts(date(recap.firstTs))].compactMap { $0 })
+        case .rhythm:
+            big("\(recap.cleanCount)", L10n.recapRhythmTitle,
+                [L10n.recapRhythm(count: recap.cleanCount, days: recap.activeDays),
+                 recap.topMonth.map { L10n.recapTopMonth(monthName($0)) }].compactMap { $0 })
+        case .biggest:
+            big(fmt(recap.biggestBytes), L10n.statsBiggest, [L10n.recapBiggestOn(date(recap.biggestTs))])
+        case .villain:
+            big(recap.topCategory ?? "—", L10n.recapVillainTitle, [fmt(recap.topCategoryBytes)])
+        case .when:
+            big(weekdayName(recap.topWeekday ?? 1), L10n.recapWhenTitle,
+                [recap.topHourBucket.map { L10n.recapBucket($0) }].compactMap { $0 })
+        case .auto:
+            big("\(recap.autoCount)×", L10n.recapAutoTitle,
+                [L10n.recapAuto(count: recap.autoCount, size: fmt(recap.autoBytes))])
+        case .profile:
+            big(profileEmoji, L10n.recapProfileTitle, [L10n.recapProfile(recap.profile)])
+        }
+    }
+
+    private func big(_ value: String, _ title: String, _ lines: [String]) -> some View {
+        VStack(spacing: 10) {
+            Text(title).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text(value)
+                .font(.system(size: 44, weight: .heavy, design: .rounded))
+                .foregroundStyle(LinearGradient(colors: [.teal, .green], startPoint: .leading, endPoint: .trailing))
+                .lineLimit(1).minimumScaleFactor(0.4)
+            ForEach(lines, id: \.self) { l in
+                Text(l).font(.callout).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var moneyLine: String? {
+        let v = Double(recap.totalBytes) * SSDPricing.perByte
+        return v >= 1 ? L10n.recapMoneyShort(fmtMoney(v)) : nil
+    }
+
+    private var profileEmoji: String {
+        switch recap.profile {
+        case .apple: return "🍎"
+        case .web: return "🌐"
+        case .ai: return "🤖"
+        case .general: return "🧰"
+        }
+    }
+
+    private func date(_ ts: Double) -> String {
+        Date(timeIntervalSince1970: ts).formatted(Date.FormatStyle(date: .abbreviated, time: .omitted)
+            .locale(L10n.locale))
+    }
+
+    private func monthName(_ m: Int) -> String {
+        var cal = Calendar.current; cal.locale = L10n.locale
+        return cal.standaloneMonthSymbols[(m - 1 + 12) % 12]
+    }
+
+    private func weekdayName(_ w: Int) -> String {
+        var cal = Calendar.current; cal.locale = L10n.locale
+        return cal.standaloneWeekdaySymbols[(w - 1 + 7) % 7]
+    }
+
+    private func share() {
+        Analytics.yearRecap("shared")
+        Analytics.shared("year_recap")
+        let r = recap
+        let image = ShareCard.render { draw in
+            draw(L10n.recapTitle(r.year), .monospacedSystemFont(ofSize: 34, weight: .regular), ShareCard.muted, 605)
+            draw(fmt(r.totalBytes), .systemFont(ofSize: 145, weight: .heavy), ShareCard.teal, 470)
+            draw(L10n.recapFreed, .systemFont(ofSize: 40, weight: .medium), ShareCard.muted, 355)
+            draw(L10n.recapRhythm(count: r.cleanCount, days: r.activeDays),
+                 .systemFont(ofSize: 36, weight: .semibold), ShareCard.ink, 270)
+            if let v = r.topCategory {
+                draw("\(L10n.recapVillainTitle): \(v)", .systemFont(ofSize: 32, weight: .medium), ShareCard.gold, 200)
+            }
+            draw("harbofly.app", .monospacedSystemFont(ofSize: 34, weight: .regular), ShareCard.muted, 80)
+        }
+        showSharePicker([image, L10n.recapYearShareText(year: r.year, size: fmt(r.totalBytes))])
+    }
+}
+
+extension YearRecap {
+    /// Recap da temporada atual (dez do ano / jan seguinte) a partir do histórico local.
+    static func current(now: Date = Date()) -> YearRecap? {
+        guard let y = seasonYear(now: now) else { return nil }
+        return compute(year: y, entries: CleanLog.entries(), scans: ScanLog.timestamps())
     }
 }

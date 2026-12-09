@@ -84,6 +84,8 @@ enum Prefs {
     static let sizeHistory = "sizeHistory"
     /// Timestamps dos scans (ver ScanLog): "quando você usa" no resumo do ano.
     static let scanHistory = "scanHistory"
+    /// Ano do resumo cujo convite já foi aberto ou dispensado (mostra 1x por ano).
+    static let recapPromptYear = "recapPromptYear"
     // Oferta proativa de auto-clean: depois de N limpezas manuais, convida a
     // automatizar (mesma cadência de snooze crescente da doação).
     static let manualCleanCount = "manualCleanCount"
@@ -2494,6 +2496,10 @@ struct ContentView: View {
     @State private var confirmingRuntimeSpecificDelete = false
     @State private var launchAtLogin = false
     @State private var showSupport = false
+    /// Resumo do ano aberto por cima da janela (nil = fechado).
+    @State private var yearRecap: YearRecap?
+    /// Ano cujo convite do resumo o usuário já viu/dispensou.
+    @AppStorage(Prefs.recapPromptYear) private var recapPromptYear = 0
     @State private var pixCopied = false
     @State private var showFeedback = false
     @State private var feedbackText = ""
@@ -2601,16 +2607,22 @@ struct ContentView: View {
                 } else if pane == .startup {
                     StartupView(scanner: startup)
                 } else {
-                    StatsView()
+                    StatsView(openYearRecap: { yearRecap = $0 })
                 }
             }
             .padding(12)
-            .disabled(confirming || showSupport || showFeedback || showAutoOffer)
+            .disabled(confirming || showSupport || showFeedback || showAutoOffer || yearRecap != nil)
 
             if confirming { confirmOverlay }
             if showAutoOffer { autoCleanOfferOverlay }
             if showSupport { supportOverlay }
             if showFeedback { feedbackOverlay }
+            if let recap = yearRecap {
+                ZStack {
+                    Color.black.opacity(0.4).ignoresSafeArea()
+                    YearRecapView(recap: recap) { yearRecap = nil }
+                }
+            }
         }
         .frame(width: 470)
         .onAppear {
@@ -3158,6 +3170,7 @@ struct ContentView: View {
                     .fixedSize()
                 }
                 if !scanner.worktreeUndo.isEmpty { worktreeUndoBanner }
+                if let recap = recapPromptRecap { yearRecapBanner(recap) }
                 if showQuickClean { quickCleanBanner }
                 ScrollView {
                     // Cabeçalho do grupo fica preso no topo enquanto os itens dele rolam.
@@ -3367,6 +3380,35 @@ struct ContentView: View {
     private var safeBytes: Int64 { safeTargets.reduce(0) { $0 + $1.bytes } }
 
     static let quickCleanListHeight: CGFloat = 170
+
+    /// Recap a convidar na aba de limpeza: de 15/dez a 31/jan, uma vez por ano,
+    /// e só se houver limpeza no ano.
+    private var recapPromptRecap: YearRecap? {
+        guard YearRecap.promptDue(), let r = YearRecap.current(), r.year != recapPromptYear else { return nil }
+        return r
+    }
+
+    private func yearRecapBanner(_ recap: YearRecap) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "sparkles").foregroundStyle(.teal)
+            Text(L10n.recapReady(recap.year)).font(.callout).bold()
+            Spacer()
+            Button(L10n.recapOpen) {
+                Analytics.yearRecap("opened", trigger: "banner")
+                recapPromptYear = recap.year
+                yearRecap = recap
+            }
+            .buttonStyle(.borderedProminent).tint(.teal)
+            Button {
+                Analytics.yearRecap("prompt_dismissed")
+                recapPromptYear = recap.year
+            } label: { Image(systemName: "xmark.circle.fill") }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+        }
+        .padding(8)
+        .background(Color.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        .onAppear { Analytics.yearRecap("prompt_shown") }
+    }
 
     private var quickCleanBanner: some View {
         VStack(alignment: .leading, spacing: 6) {

@@ -123,6 +123,19 @@ enum Analytics {
         signal("share_tapped", parameters: ["kind": kind])
     }
 
+    /// Resumo do ano: convite mostrado/dispensado, aberto (de onde), cartão visto, compartilhado.
+    private static var yearRecapPromptSent = false
+    static func yearRecap(_ action: String, trigger: String? = nil) {
+        guard enabled, started else { return }
+        if action == "prompt_shown" {
+            guard !yearRecapPromptSent else { return }
+            yearRecapPromptSent = true
+        }
+        var p = ["action": action]
+        if let trigger { p["trigger"] = trigger }
+        signal("year_recap", parameters: p)
+    }
+
     static func feedbackOpened() {
         guard enabled else { return }
         signal("feedback_opened")

@@ -436,6 +436,62 @@ struct L {
           zh: "Harbofly 已在我的 Mac 上释放了 \(size)——约等于 Apple 会收取的 \(usd) SSD 费用 💸 https://harbofly.app", ko: "Harbofly가 내 Mac에서 \(size)를 확보했어요 — Apple이 그 SSD에 매길 \(usd) 상당 💸 https://harbofly.app")
     }
 
+    // MARK: resumo do ano
+    /// Locale do idioma da UI (nomes de mês e dia da semana no resumo do ano).
+    var locale: Locale {
+        switch lang {
+        case .pt: return Locale(identifier: "pt_BR")
+        case .en: return Locale(identifier: "en_US")
+        case .es: return Locale(identifier: "es")
+        case .fr: return Locale(identifier: "fr")
+        case .de: return Locale(identifier: "de")
+        case .zh: return Locale(identifier: "zh_Hans")
+        case .ko: return Locale(identifier: "ko")
+        }
+    }
+    func recapTitle(_ year: Int) -> String { s("Seu \(year) no Harbofly", "Your \(year) on Harbofly", es: "Tu \(year) en Harbofly", fr: "Votre \(year) avec Harbofly", de: "Dein \(year) mit Harbofly", zh: "你的 \(year) Harbofly 年度回顾", ko: "Harbofly와 함께한 \(year)") }
+    func recapReady(_ year: Int) -> String { s("Seu \(year) no Harbofly está pronto", "Your \(year) on Harbofly is ready", es: "Tu \(year) en Harbofly está listo", fr: "Votre \(year) avec Harbofly est prêt", de: "Dein \(year) mit Harbofly ist fertig", zh: "你的 \(year) Harbofly 年度回顾已生成", ko: "Harbofly와 함께한 \(year) 요약이 준비됐어요") }
+    var recapOpen: String { s("Ver", "View", es: "Ver", fr: "Voir", de: "Ansehen", zh: "查看", ko: "보기") }
+    var recapNext: String { s("Próximo", "Next", es: "Siguiente", fr: "Suivant", de: "Weiter", zh: "下一页", ko: "다음") }
+    var recapBack: String { s("Voltar", "Back", es: "Atrás", fr: "Retour", de: "Zurück", zh: "上一页", ko: "이전") }
+    var recapFreed: String { s("liberados no seu Mac este ano", "freed on your Mac this year", es: "liberados en tu Mac este año", fr: "libérés sur votre Mac cette année", de: "dieses Jahr auf deinem Mac freigegeben", zh: "今年在你的 Mac 上释放", ko: "올해 Mac에서 확보한 공간") }
+    func recapHistoryStarts(_ date: String) -> String { s("Seu histórico começa em \(date).", "Your history starts on \(date).", es: "Tu historial empieza el \(date).", fr: "Votre historique commence le \(date).", de: "Dein Verlauf beginnt am \(date).", zh: "你的记录从 \(date) 开始。", ko: "기록은 \(date)부터 시작돼요.") }
+    var recapRhythmTitle: String { s("Seu ritmo", "Your rhythm", es: "Tu ritmo", fr: "Votre rythme", de: "Dein Rhythmus", zh: "你的节奏", ko: "나의 리듬") }
+    func recapRhythm(count: Int, days: Int) -> String { s("\(count) limpezas em \(days) dias diferentes", "\(count) cleanups on \(days) different days", es: "\(count) limpiezas en \(days) días distintos", fr: "\(count) nettoyages sur \(days) jours différents", de: "\(count) Bereinigungen an \(days) verschiedenen Tagen", zh: "\(days) 天里清理了 \(count) 次", ko: "\(days)일 동안 \(count)번 정리") }
+    func recapTopMonth(_ month: String) -> String { s("Mês mais forte: \(month)", "Biggest month: \(month)", es: "Mes más fuerte: \(month)", fr: "Mois record : \(month)", de: "Stärkster Monat: \(month)", zh: "清理最多的月份：\(month)", ko: "가장 많이 정리한 달: \(month)") }
+    func recapBiggestOn(_ date: String) -> String { s("em \(date)", "on \(date)", es: "el \(date)", fr: "le \(date)", de: "am \(date)", zh: "于 \(date)", ko: "\(date)") }
+    var recapVillainTitle: String { s("Maior vilão do ano", "Top offender of the year", es: "Mayor culpable del año", fr: "Principal coupable de l'année", de: "Größter Übeltäter des Jahres", zh: "年度头号元凶", ko: "올해 최대 유발 항목") }
+    var recapWhenTitle: String { s("Quando você usa o Harbofly", "When you use Harbofly", es: "Cuándo usas Harbofly", fr: "Quand vous utilisez Harbofly", de: "Wann du Harbofly nutzt", zh: "你什么时候用 Harbofly", ko: "Harbofly를 쓰는 때") }
+    func recapBucket(_ b: YearRecap.HourBucket) -> String {
+        switch b {
+        case .morning: return s("de manhã", "in the morning", es: "por la mañana", fr: "le matin", de: "morgens", zh: "上午", ko: "오전에")
+        case .afternoon: return s("à tarde", "in the afternoon", es: "por la tarde", fr: "l'après-midi", de: "nachmittags", zh: "下午", ko: "오후에")
+        case .evening: return s("à noite", "in the evening", es: "por la noche", fr: "le soir", de: "abends", zh: "晚上", ko: "저녁에")
+        case .night: return s("de madrugada", "late at night", es: "de madrugada", fr: "tard dans la nuit", de: "spät in der Nacht", zh: "深夜", ko: "늦은 밤에")
+        }
+    }
+    var recapAutoTitle: String { s("A limpeza automática trabalhou por você", "Auto-clean worked for you", es: "La limpieza automática trabajó por ti", fr: "Le nettoyage auto a travaillé pour vous", de: "Die Auto-Bereinigung hat für dich gearbeitet", zh: "自动清理替你干活", ko: "자동 정리가 대신 일했어요") }
+    func recapAuto(count: Int, size: String) -> String { s("\(count) vezes, \(size) sem você clicar", "\(count) times, \(size) without a click", es: "\(count) veces, \(size) sin un clic", fr: "\(count) fois, \(size) sans un clic", de: "\(count)-mal, \(size) ohne einen Klick", zh: "\(count) 次，\(size)，无需点击", ko: "\(count)번, 클릭 없이 \(size)") }
+    var recapProfileTitle: String { s("Seu perfil", "Your profile", es: "Tu perfil", fr: "Votre profil", de: "Dein Profil", zh: "你的类型", ko: "나의 유형") }
+    func recapProfile(_ p: YearRecap.Profile) -> String {
+        switch p {
+        case .apple: return s("Dev Apple: Xcode e simuladores dominaram seu disco", "Apple dev: Xcode and simulators ruled your disk", es: "Dev Apple: Xcode y los simuladores dominaron tu disco", fr: "Dev Apple : Xcode et les simulateurs ont dominé votre disque", de: "Apple-Dev: Xcode und Simulatoren beherrschten deine Platte", zh: "Apple 开发者：Xcode 和模拟器占满了你的磁盘", ko: "Apple 개발자: Xcode와 시뮬레이터가 디스크를 차지했어요")
+        case .web: return s("Dev web: node_modules e pacotes JS dominaram seu disco", "Web dev: node_modules and JS packages ruled your disk", es: "Dev web: node_modules y los paquetes JS dominaron tu disco", fr: "Dev web : node_modules et les paquets JS ont dominé votre disque", de: "Web-Dev: node_modules und JS-Pakete beherrschten deine Platte", zh: "Web 开发者：node_modules 和 JS 包占满了你的磁盘", ko: "웹 개발자: node_modules와 JS 패키지가 디스크를 차지했어요")
+        case .ai: return s("Dev de IA: agentes e modelos dominaram seu disco", "AI dev: agents and models ruled your disk", es: "Dev de IA: agentes y modelos dominaron tu disco", fr: "Dev IA : agents et modèles ont dominé votre disque", de: "KI-Dev: Agenten und Modelle beherrschten deine Platte", zh: "AI 开发者：智能体和模型占满了你的磁盘", ko: "AI 개발자: 에이전트와 모델이 디스크를 차지했어요")
+        case .general: return s("Dev generalista: um pouco de tudo no seu disco", "Generalist dev: a bit of everything on your disk", es: "Dev generalista: un poco de todo en tu disco", fr: "Dev polyvalent : un peu de tout sur votre disque", de: "Generalist: von allem etwas auf deiner Platte", zh: "全栈开发者：磁盘里什么都有一点", ko: "제너럴리스트: 디스크에 조금씩 다 있어요")
+        }
+    }
+    var recapShareMine: String { s("Compartilhar meu ano", "Share my year", es: "Compartir mi año", fr: "Partager mon année", de: "Mein Jahr teilen", zh: "分享我的年度回顾", ko: "나의 한 해 공유") }
+    func recapYearShareText(year: Int, size: String) -> String {
+        s("Meu \(year) no Harbofly: \(size) liberados no Mac 🗑️ https://harbofly.app",
+          "My \(year) on Harbofly: \(size) freed on my Mac 🗑️ https://harbofly.app",
+          es: "Mi \(year) en Harbofly: \(size) liberados en mi Mac 🗑️ https://harbofly.app",
+          fr: "Mon \(year) avec Harbofly : \(size) libérés sur mon Mac 🗑️ https://harbofly.app",
+          de: "Mein \(year) mit Harbofly: \(size) auf meinem Mac freigegeben 🗑️ https://harbofly.app",
+          zh: "我的 \(year) Harbofly：在 Mac 上释放了 \(size) 🗑️ https://harbofly.app",
+          ko: "Harbofly와 함께한 나의 \(year): Mac에서 \(size) 확보 🗑️ https://harbofly.app")
+    }
+
     // MARK: duplicatas
     var paneCleaner: String { s("Limpeza", "Cleanup", es: "Limpieza", fr: "Nettoyage", de: "Aufräumen", zh: "清理", ko: "정리") }
     var paneDuplicates: String { s("Duplicatas", "Duplicates", es: "Duplicados", fr: "Doublons", de: "Duplikate", zh: "重复文件", ko: "중복 파일") }
