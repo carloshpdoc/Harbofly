@@ -55,6 +55,8 @@ harbofly compare /Volumes/T7 # what already exists on another disk, what repeats
                              #   inside it, what only exists there
 harbofly compare /Volumes/T7 --subtrees   # folders duplicated in full
 harbofly compare /Volumes/T7 --apply      # remove only what was proven to exist elsewhere
+
+harbofly processes           # leftover dev processes still running (read-only)
 ```
 
 The CLI only ever touches the 🟢 safe tier and always goes through the Trash.
@@ -90,6 +92,8 @@ install per agent.
 - **App updates left behind**: downloaded installers of Electron/Squirrel apps (`*.ShipIt`, `*-updater` in `~/Library/Caches`).
 - **Application Support by app**: the big folder is split per app, and folders no installed app matches are flagged as possible leftovers (read-only).
 - **Duplicates without deleting**: besides moving copies to the Trash, the duplicate finder can turn a copy into an **APFS clone** of the original — both files stay, the disk stores the data once. Content is re-verified byte for byte right before the swap, and the copy keeps its permissions, tags and dates.
+- **Leftover dev processes ("Running" tab)**: dev servers and MCP servers whose terminal is already gone, AI agent sessions open for days, idle Gradle/Kotlin daemons and booted simulators, grouped by project with their real memory use. Stopping asks the process to quit normally; only true orphans with no open port stop in one click, everything else asks first and shows the port.
+- **Your year on Harbofly**: a recap of the year (GB freed, rhythm, biggest cleanup, top offender, when you use it, what auto-clean did for you, your dev profile) with an image to share. Opens from the History tab in December and January.
 - **7 languages**: Português, English, Español, Français, Deutsch, 中文, 한국어 — switching instantly.
 - **In-app feedback**: a bug or idea goes straight to the maintainer, no account needed.
 - **Disk bar** at the top, colored by pressure: green → orange (<20%) → **red (<10%)**.

@@ -55,6 +55,8 @@ harbofly compare /Volumes/T7 # o que já existe em outro disco, o que repete aqu
                              #   dentro, e o que só existe aqui
 harbofly compare /Volumes/T7 --subtrees   # pastas duplicadas por inteiro
 harbofly compare /Volumes/T7 --apply      # remove só o que foi provado existir em outro lugar
+
+harbofly processes           # processos de dev que ficaram rodando (só leitura)
 ```
 
 O CLI só toca no tier 🟢 seguro e sempre passa pela Lixeira.
@@ -82,6 +84,8 @@ Instalou pelo DMG? Rode `/Applications/Harbofly.app/Contents/MacOS/Harbofly scan
 - **Atualizações de apps que ficaram pra trás**: instaladores baixados de apps Electron/Squirrel (`*.ShipIt`, `*-updater` em `~/Library/Caches`).
 - **Application Support por app**: a pasta grande aparece separada por app, e pastas sem app instalado correspondente são marcadas como possível sobra (só leitura).
 - **Duplicados sem apagar**: além de mandar cópias pra Lixeira, o buscador de duplicados pode transformar uma cópia num **clone APFS** do original — os dois arquivos ficam, o disco guarda os dados uma vez só. O conteúdo é reconferido byte a byte logo antes da troca, e a cópia mantém permissões, etiquetas e datas.
+- **Sobras de dev em execução (aba "Em execução")**: dev servers e servidores MCP cujo terminal já fechou, sessões de agente de IA abertas há dias, daemons do Gradle/Kotlin ociosos e simuladores ligados, agrupados por projeto com a memória real. Encerrar pede pro processo sair normalmente; só órfão de verdade sem porta aberta sai com um clique, o resto confirma antes e mostra a porta.
+- **Seu ano no Harbofly**: um resumo do ano (GB liberados, ritmo, maior limpeza, maior vilão, quando você usa, o que a limpeza automática fez, seu perfil de dev) com imagem pra compartilhar. Abre pela aba Histórico em dezembro e janeiro.
 - **7 idiomas**: Português, English, Español, Français, Deutsch, 中文, 한국어 — com troca instantânea.
 - **Feedback in-app**: bug ou ideia vai direto pro mantenedor, sem precisar de conta.
 - **Barra de disco** no topo com cor por pressão: verde → laranja (<20%) → **vermelho (<10%)**.
