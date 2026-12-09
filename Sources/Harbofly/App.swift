@@ -2828,7 +2828,8 @@ struct ContentView: View {
                 if !scanner.worktreeUndo.isEmpty { worktreeUndoBanner }
                 if showQuickClean { quickCleanBanner }
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
+                    // Cabeçalho do grupo fica preso no topo enquanto os itens dele rolam.
+                    LazyVStack(alignment: .leading, spacing: 6, pinnedViews: [.sectionHeaders]) {
                         if safe.isEmpty && caution.isEmpty && info.isEmpty {
                             Text(L10n.nothingFound).font(.callout).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, minHeight: 120)
@@ -2837,16 +2838,26 @@ struct ContentView: View {
                         ForEach(orderedTiers, id: \.self) { tier in
                             let items = byTier[tier] ?? []
                             if !items.isEmpty {
-                                tierHeader(tierTitle(tier), tier, items)
+                                // Só grupo aberto vira Section fixada: cabeçalho de grupo
+                                // recolhido (sem itens) também ficava preso e encavalava.
                                 if isExpanded(tier) {
-                                    ForEach(items) { tier == .info ? AnyView(infoRow($0)) : AnyView(row($0)) }
+                                    Section {
+                                        ForEach(items) { tier == .info ? AnyView(infoRow($0)) : AnyView(row($0)) }
+                                    } header: {
+                                        tierHeader(tierTitle(tier), tier, items)
+                                            .background(Color(nsColor: .windowBackgroundColor))   // opaco
+                                    }
+                                } else {
+                                    tierHeader(tierTitle(tier), tier, items)
                                 }
                             }
                         }
                     }
                     .padding(.trailing, 4)
                 }
-                .frame(height: 440)
+                // A faixa de limpeza rápida ocupa ~70pt: a lista cede essa altura
+                // pra janela não crescer além da tela.
+                .frame(height: showQuickClean ? 370 : 440)
             }
         }
     }
@@ -3027,6 +3038,7 @@ struct ContentView: View {
             Image(systemName: "checkmark.shield").foregroundStyle(.green)
             VStack(alignment: .leading, spacing: 2) {
                 Text(L10n.quickCleanTitle(fmt(safeBytes))).font(.callout).bold()
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(L10n.quickCleanSub).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -3782,8 +3794,11 @@ struct HarboflyApp: App {
         .menuBarExtraStyle(.window)
 
         Window(AppInfo.name, id: AppInfo.mainWindowID) {
+            // Abas mais baixas que a Limpeza não encolhem a janela na hora:
+            // ancora o conteúdo no topo em vez de centralizar no espaço que sobra.
             ContentView(scanner: scanner, updater: updater, duplicates: duplicates, uninstaller: uninstaller, startup: startup)
                 .fixedSize()
+                .frame(maxHeight: .infinity, alignment: .top)
         }
         .windowResizability(.contentSize)
 
