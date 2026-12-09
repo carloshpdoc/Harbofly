@@ -167,6 +167,9 @@ enum SizeLog {
 
 /// Agregados do histórico pro painel "Histórico" e pro card de recap.
 struct CleanStats {
+    /// "Desde <data do 1º registro>" só vale se o total for o próprio histórico.
+    var totalIsSinceFirstEntry: Bool { firstTs != nil && totalBytes <= historyBytes }
+
     /// Vida toda — inclui limpezas anteriores ao histórico detalhado.
     let totalBytes: Int64
     let cleanCount: Int
@@ -174,6 +177,9 @@ struct CleanStats {
     let last30dBytes: Int64
     let topVillain: (name: String, bytes: Int64)?
     let firstTs: Double?
+    /// Soma do histórico detalhado (o total vitalício pode incluir limpezas
+    /// anteriores a ele).
+    let historyBytes: Int64
     /// Últimas 12 semanas, da mais antiga pra atual.
     let weekly: [Int64]
 
@@ -192,13 +198,15 @@ struct CleanStats {
             let weeksAgo = Int((now - e.ts) / 604_800)
             if weeksAgo >= 0 && weeksAgo < 12 { weekly[11 - weeksAgo] += e.bytes }
         }
+        let historyBytes = entries.reduce(Int64(0)) { $0 + $1.bytes }
         return CleanStats(
-            totalBytes: max(total, entries.reduce(0) { $0 + $1.bytes }),
+            totalBytes: max(total, historyBytes),
             cleanCount: entries.count,
             biggestBytes: entries.map(\.bytes).max() ?? 0,
             last30dBytes: entries.filter { now - $0.ts < 2_592_000 }.reduce(0) { $0 + $1.bytes },
             topVillain: villains.max(by: { $0.value < $1.value }).map { ($0.key, $0.value) },
             firstTs: entries.last?.ts,
+            historyBytes: historyBytes,
             weekly: weekly)
     }
 }

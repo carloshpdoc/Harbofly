@@ -94,8 +94,9 @@ struct StatsView: View {
                     .font(.system(size: 42, weight: .heavy, design: .rounded))
                     .foregroundStyle(LinearGradient(colors: [.teal, .green],
                                                     startPoint: .leading, endPoint: .trailing))
-                Text(stats.firstTs.map { L10n.statsRecoveredSince(shortDate($0)) }
-                     ?? L10n.statsRecoveredSoFar)
+                Text(stats.totalIsSinceFirstEntry
+                     ? L10n.statsRecoveredSince(shortDate(stats.firstTs ?? 0))
+                     : L10n.statsRecoveredSoFar)
                     .font(.caption).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
