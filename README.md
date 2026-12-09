@@ -83,7 +83,13 @@ install per agent.
 - **Age on every item**: each cache/artifact shows how long since it was last touched, so you know at a glance what's abandoned.
 - **Git worktrees, including the ones AI agents leave behind**: every worktree linked to a repo under `~/Development` (Claude Code's `.claude/worktrees` included), each a full checkout that quietly takes GBs. The clean ones can be removed with `git worktree remove` (never forced; the branch stays in the repo, and you get the commands to bring them back); locked ones and ones with pending files are shown with the reason. Optional weekly reminder for idle worktrees, and opt-in automatic removal inside auto-clean.
 - **Search and sort** in the cleaner and apps lists; the cleaner's sections can be collapsed and reordered by dragging.
-- **macOS purgeable space, explained**: shows how much space Time Machine snapshots and system caches hold — the classic "I deleted 20 GB and Finder shows nothing".
+- **macOS purgeable space, explained**: shows how much space Time Machine snapshots and system caches hold — the classic "I deleted 20 GB and Finder shows nothing" — plus how many local snapshots exist and how old the oldest one is.
+- **Free the safe tier in one click**: after a scan, a banner shows how much the 🟢 tier frees and opens the usual confirmation.
+- **Old versions of AI coding agents**: Claude Code, Cursor agent and Codex keep a copy of every version they update to. Harbofly offers the old ones, keeping the active version, the newest one and any version a running session still uses.
+- **Superseded runtimes**: Node, Python and other runtimes installed through nvm, mise, pyenv or uv that a newer version of the same series replaced (🟡: a project may pin the old one; pyenv versions holding virtualenvs are never offered).
+- **App updates left behind**: downloaded installers of Electron/Squirrel apps (`*.ShipIt`, `*-updater` in `~/Library/Caches`).
+- **Application Support by app**: the big folder is split per app, and folders no installed app matches are flagged as possible leftovers (read-only).
+- **Duplicates without deleting**: besides moving copies to the Trash, the duplicate finder can turn a copy into an **APFS clone** of the original — both files stay, the disk stores the data once. Content is re-verified byte for byte right before the swap, and the copy keeps its permissions, tags and dates.
 - **7 languages**: Português, English, Español, Français, Deutsch, 中文, 한국어 — switching instantly.
 - **In-app feedback**: a bug or idea goes straight to the maintainer, no account needed.
 - **Disk bar** at the top, colored by pressure: green → orange (<20%) → **red (<10%)**.
@@ -104,7 +110,7 @@ install per agent.
 Since it's a tool that deletes files, it's built to be trustworthy:
 
 - **Default = Trash** (restorable); nothing risky is pre-selected; confirmation before any deletion.
-- **Open source end to end**: you can audit exactly what leaves your machine. Harbofly sends only anonymous, aggregate usage stats (events, GB recovered, cache categories, plus non-identifying device info: Mac model, macOS version, language, country and theme) to learn what to improve — never your email, IP, name, paths, or project names. No account, no login. See exactly what is sent in `Sources/Harbofly/Analytics.swift`.
+- **Open source end to end**: you can audit exactly what leaves your machine. Harbofly sends only anonymous, aggregate usage stats (events, GB recovered, cache categories, the folder names of large caches it doesn't recognize yet, plus non-identifying device info: Mac model, macOS version, language, country and theme) to learn what to improve — never your email, IP, name, paths, or project names. No account, no login. See exactly what is sent in `Sources/Harbofly/Analytics.swift`.
 - **Signed with a Developer ID + notarized** by Apple; **build provenance (SLSA)** on every release, verifiable with `gh attestation verify Harbofly.dmg --repo carloshpdoc/Harbofly`.
 
 ## What it scans
@@ -125,6 +131,12 @@ Since it's a tool that deletes files, it's built to be trustworthy:
 | `Developer/Xcode/iOS DeviceSupport` | 🟡 | Device symbols (recreated when you plug in an iPhone) |
 | `Caches/ms-playwright` | 🟡 | Browsers downloaded by Playwright |
 | `Caches/Google` | 🟡 | Google/Chrome cache |
+| `Caches/*.ShipIt`, `Caches/*-updater` | 🟢 | Downloaded app updates (Electron/Squirrel) |
+| `Containers/com.apple.CoreDevice.CoreDeviceService/…/AppInstallationBinaryDeltas` | 🟢 | Xcode incremental install packages for devices (needs Full Disk Access to be seen) |
+| `Developer/Toolchains-disabled` | 🟡 | Xcode toolchains you disabled |
+| `Application Support/Claude/vm_bundles` | 🟡 | Claude Desktop virtual machine image |
+| `~/.local/share/claude/versions`, `cursor-agent/versions`, `~/.codex/…/releases` | 🟢 | Old AI agent versions (not the active, newest or in-use ones) |
+| `~/.nvm`, `~/.local/share/mise`, `~/.pyenv`, `~/.local/share/uv/python` | 🟡 | Runtime versions superseded in the same series |
 
 **Informative (read-only, never deleted):** `Library/Developer/CoreSimulator`, `Library/Application Support`, `Downloads`.
 
