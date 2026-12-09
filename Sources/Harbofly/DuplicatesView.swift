@@ -268,6 +268,11 @@ struct DuplicatesView: View {
             .help(L10n.clearSelection)
             .disabled(selection.isEmpty)
             Spacer()
+            if let r = scanner.lastCloneSummary, !scanner.deleting {
+                Text(L10n.cloneResult(cloned: r.cloned, notCloned: r.notCloned, freed: fmt(r.freed)))
+                    .font(.caption).foregroundStyle(.green)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if scanner.deleting {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
@@ -318,6 +323,21 @@ struct DuplicatesView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).tint(deletePermanently ? .red : .accentColor)
+
+                Divider()
+                Button {
+                    let files = selectedFiles
+                    selection.removeAll()
+                    confirming = false
+                    scanner.cloneReplace(files)
+                } label: {
+                    Text(L10n.cloneButton).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                Text(L10n.cloneExplainer)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Button(L10n.cancel) { confirming = false }
                     .buttonStyle(.bordered)

@@ -15,6 +15,11 @@ let package = Package(
             ],
             path: "Sources/Harbofly",
             exclude: ["GA4Config.swift.example"]
-        )
+        ),
+        .testTarget(
+            name: "HarboflyTests",
+            dependencies: ["Harbofly"],
+            path: "Tests/HarboflyTests"
+        ),
     ]
 )

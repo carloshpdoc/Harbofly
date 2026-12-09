@@ -256,6 +256,17 @@ enum Analytics {
                floatValue: gb(freedBytes))
     }
 
+    /// "Liberar sem apagar" (clone APFS): quantas cópias viraram clone, quantas
+    /// ficaram de fora, GB estimado (soma dos tamanhos) e medido (statfs). A
+    /// diferença entre os dois mostra quantas já eram clones.
+    static func duplicatesCloned(count: Int, skipped: Int, failed: Int, estimatedBytes: Int64, measuredBytes: Int64) {
+        guard enabled else { return }
+        signal("duplicates_cloned",
+               metrics: ["count": Double(count), "item_count": Double(skipped + failed),
+                         "groups": gb(estimatedBytes)],
+               floatValue: gb(measuredBytes))
+    }
+
     // MARK: discos conectados
     /// Inventário de um volume. `fsType` é o tipo do filesystem ("exfat",
     /// "apfs"…) — genérico como a categoria do CleanTarget, nunca o nome do
@@ -294,6 +305,27 @@ enum Analytics {
     /// Composição do público: toolchains que o user TEM (mesmo sem limpar),
     /// pra saber se a base é iOS/web/Android/AI e priorizar o roadmap. 1x/sessão.
     private static var ecosystemsSent = false
+
+    /// Application Support aberto por app: quantos itens e quantas possíveis
+    /// sobras de app desinstalado (e GB). 1x por sessão.
+    private static var appSupportSent = false
+    static func appSupportBreakdown(items: Int, leftovers: Int, leftoverBytes: Int64) {
+        guard enabled, started, !appSupportSent else { return }
+        appSupportSent = true
+        signal("appsupport_breakdown", metrics: ["count": Double(items), "item_count": Double(leftovers)],
+               floatValue: gb(leftoverBytes))
+    }
+
+    /// Snapshots locais do Time Machine: quantos e idade do mais antigo (dias).
+    /// Mede se vale tratar snapshot velho que o macOS não purga. 1x por sessão.
+    private static var snapshotsSent = false
+    static func localSnapshots(count: Int, oldest: Date?) {
+        guard enabled, started, !snapshotsSent else { return }
+        snapshotsSent = true
+        var metrics: [String: Double] = ["count": Double(count)]
+        if let oldest { metrics["seconds"] = Date().timeIntervalSince(oldest) }
+        signal("tm_snapshots", metrics: metrics)
+    }
 
     /// Faixa "liberar X GB com segurança": "shown" (1x por sessão) | "clicked".
     /// A conversão final vem do delete_confirmed que segue o clique.

@@ -121,6 +121,8 @@ final class DuplicateScanner: ObservableObject {
     @Published var deletingTotal = 0
     @Published var lastFreedBytes: Int64 = 0
     @Published var justFinished = false
+    /// Resultado da última troca por clone: (clonados, não trocados, bytes medidos).
+    @Published var lastCloneSummary: (cloned: Int, notCloned: Int, freed: Int64)? = nil
 
     var totalReclaimable: Int64 { groups.reduce(0) { $0 + $1.reclaimable } }
 
@@ -142,6 +144,7 @@ final class DuplicateScanner: ObservableObject {
         guard !scanning, !deleting else { return }
         scanning = true
         groups = []
+        lastCloneSummary = nil
         let startedAt = Date()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -190,6 +193,59 @@ final class DuplicateScanner: ObservableObject {
                 Analytics.duplicatesDeleted(mode: permanently ? "permanent" : "trash",
                                             freedBytes: freedFinal, count: deleted.count)
                 self.lastFreedBytes = freedFinal
+                self.deleting = false
+                self.justFinished = true
+            }
+        }
+    }
+
+    /// "Liberar sem apagar": troca cada cópia por um clone APFS do original do
+    /// grupo (ver APFSClone). Nada some do disco nem vai pra Lixeira. O
+    /// liberado é MEDIDO pelo espaço livre do volume antes/depois, não estimado
+    /// — uma cópia que já era clone não libera nada, e isso aparece no número.
+    func cloneReplace(_ files: [DuplicateFile]) {
+        var keeperOf: [UUID: URL] = [:]
+        for g in groups {
+            guard let k = g.files.first(where: { $0.isKeeper }) else { continue }
+            for f in g.files where !f.isKeeper { keeperOf[f.id] = k.url }
+        }
+        let jobs = files.filter { !$0.isKeeper }.compactMap { f in keeperOf[f.id].map { (f, $0) } }
+        guard !jobs.isEmpty else { return }
+        deleting = true
+        deletingDone = 0
+        deletingTotal = jobs.count
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let volume = jobs[0].0.url.deletingLastPathComponent()
+            let freeBefore = APFSClone.freeBytes(volume)
+            var cloned = Set<UUID>()
+            var skipped = 0, failed = 0
+            var firstProblem: String? = nil
+            for (f, keeper) in jobs {
+                switch APFSClone.replaceWithClone(copy: f.url, keeper: keeper, expectedSize: f.size) {
+                case .cloned: cloned.insert(f.id)
+                case .skipped(let why): skipped += 1; if firstProblem == nil { firstProblem = why }
+                case .failed(let why): failed += 1; if firstProblem == nil { firstProblem = why }
+                }
+                DispatchQueue.main.async { self.deletingDone += 1 }
+            }
+            let estimated = jobs.filter { cloned.contains($0.0.id) }.reduce(Int64(0)) { $0 + $1.0.size }
+            // Medido no volume inteiro: outro processo gravando/apagando no meio
+            // distorce. Limita ao teto possível (soma das cópias clonadas).
+            let measured = min(estimated, max(0, APFSClone.freeBytes(volume) - freeBefore))
+            DispatchQueue.main.async {
+                // Cópia clonada some da lista: o grupo já não ocupa espaço extra.
+                self.groups = self.groups.compactMap { g in
+                    var g = g
+                    g.files.removeAll { cloned.contains($0.id) }
+                    return g.files.count >= 2 ? g : nil
+                }
+                CleanLog.record(bytes: measured, count: cloned.count, byCategory: ["duplicates_clone": measured])
+                Analytics.duplicatesCloned(count: cloned.count, skipped: skipped, failed: failed,
+                                           estimatedBytes: estimated, measuredBytes: measured)
+                if skipped + failed > 0 { Analytics.failure("clone", reason: firstProblem) }
+                self.lastFreedBytes = measured
+                self.lastCloneSummary = (cloned.count, skipped + failed, measured)
                 self.deleting = false
                 self.justFinished = true
             }

@@ -167,6 +167,7 @@ struct CleanTarget: Identifiable {
     /// DerivedData do Xcode é por-projeto (pasta "Projeto-hash"), então força
     /// "DerivedData"; o resto usa o nome (genérico) da pasta de cache.
     var category: String {
+        if let categoryOverride { return categoryOverride }
         if isDocker { return "Docker" }
         if isGitGC { return "git" }
         // O nome da pasta de uma worktree costuma ser o da branch: nunca vai pra telemetria.
@@ -210,6 +211,9 @@ struct CleanTarget: Identifiable {
     /// Linha do purgeable quando há snapshots locais do Time Machine: habilita o
     /// botão de thinning (recupera o espaço que o macOS só liberaria sob pressão).
     var canThinSnapshots = false
+    /// Categoria fixa pra histórico/telemetria quando o nome da pasta não serve
+    /// (ex.: versões "2.1.325" do Claude Code viram "ClaudeCode").
+    var categoryOverride: String? = nil
 }
 
 func fmt(_ bytes: Int64) -> String {
@@ -620,6 +624,12 @@ final class DiskScanner: ObservableObject {
                         else if r.contains("modified") || r.contains("untracked") { wtDirty += 1 }
                         else { wtOther += 1 }
                     }
+                } else if item.category == "AppUpdater",
+                          item.url.lastPathComponent.hasSuffix(AppUpdaterCache.shipItSuffix),
+                          AppUpdaterCache.shipItRunning() {
+                    // Um app está aplicando atualização agora: não mexe na pasta
+                    // do ShipIt (o scan pode ter sido antes de ele começar).
+                    if firstReason == nil { firstReason = "busy"; firstFailedCategory = item.category }
                 } else {
                     do {
                         if permanently {
@@ -744,10 +754,12 @@ final class DiskScanner: ObservableObject {
         // usuário (suscetíveis a wedge) — e esses com teto de tempo.
         run(scanDevelopment); run(scanDerivedData); run(scanLibrary)
         run(scanDocker); run(scanCacheHome); run(scanStrayGit); run(scanAppUpdaterCaches)
+        run(scanAgentVersions); run(scanRuntimeVersions)
         run(scanDeviceSupportVersions); run(scanOrphanedLeftovers); run(scanGitBloat)
         run(scanWorktrees)
         run(scanTrash); run(scanVMDisks); run(scanUnrecognizedCaches)
-        runBounded(scanOrphanedAppData); runBounded(scanInfo); runBounded(scanBigFiles)
+        runBounded(scanOrphanedAppData); runBounded(scanInfo); runBounded(scanAppSupport)
+        runBounded(scanBigFiles)
         // Dedupe por path: scanners podem se sobrepor (ex.: órfão curado vs
         // generalizado no mesmo bundle-id). Mantém a primeira ocorrência.
         var seen = Set<String>()
@@ -1037,12 +1049,33 @@ final class DiskScanner: ObservableObject {
     /// (pesos de modelo do Ollama/LM Studio/HuggingFace, que passam de
     /// dezenas de GB fácil).
     private func scanLibrary() -> [CleanTarget] {
-        let specs: [(String, String, Tier, KeyPath<L, String>)] = [
+        let specs = Self.librarySpecs
+        var out: [CleanTarget] = []
+        for (rel, label, tier, detail) in specs {
+            let url = home.appendingPathComponent(rel)
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            var newest: Date? = nil
+            let b = size(of: url, newest: &newest)
+            if b > minBytes {
+                out.append(CleanTarget(url: url, label: label, detailKey: detail, tier: tier, bytes: b, lastModified: newest))
+            }
+        }
+        return out
+    }
+
+    /// Alvos fixos sob a home (caminho relativo, label, tier, descrição). Também
+    /// usado pelo scanAppSupport pra não contar duas vezes o que já é item aqui.
+    static let librarySpecs: [(String, String, Tier, KeyPath<L, String>)] = [
             // Xcode & Apple (DerivedData e DeviceSupport têm scanner próprio)
             ("Library/Developer/Xcode/Archives", "Xcode Archives", .caution, \.xcodeArchives),
             ("Library/Developer/XcodeBuildMCP/workspaces", "workspaces", .safe, \.xcodeBuildMCP),
             ("Library/Developer/XCTestDevices", "XCTestDevices", .safe, \.xctestDevices),
             ("Library/Caches/org.swift.swiftpm", "org.swift.swiftpm", .safe, \.swiftpmCache),
+            // Pacotes incrementais que o Xcode guarda ao instalar apps em iPhone/iPad
+            // (o próximo install volta a ser completo, depois incremental de novo).
+            ("Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas",
+             "Xcode: deltas de instalação", .safe, \.xcodeInstallDeltas),
+            ("Library/Developer/Toolchains-disabled", "Toolchains desativadas", .caution, \.toolchainsDisabled),
             ("Library/Caches/CocoaPods", "CocoaPods", .safe, \.pkgCache),
             // Package managers / linguagens
             ("Library/Caches/Homebrew", "Homebrew", .safe, \.homebrewCache),
@@ -1072,22 +1105,11 @@ final class DiskScanner: ObservableObject {
             (".cache/huggingface", "Hugging Face", .caution, \.aiModels),
             (".lmstudio/models", "LM Studio", .caution, \.aiModels),
             (".cache/lm-studio", "LM Studio (legado)", .caution, \.aiModels),
+            ("Library/Application Support/Claude/vm_bundles", "Claude Desktop (VM)", .caution, \.claudeVMBundles),
             // Outros
             ("Library/Caches/ms-playwright", "ms-playwright", .caution, \.playwrightCache),
             ("Library/Caches/Google", "Google", .caution, \.googleCache),
         ]
-        var out: [CleanTarget] = []
-        for (rel, label, tier, detail) in specs {
-            let url = home.appendingPathComponent(rel)
-            guard FileManager.default.fileExists(atPath: url.path) else { continue }
-            var newest: Date? = nil
-            let b = size(of: url, newest: &newest)
-            if b > minBytes {
-                out.append(CleanTarget(url: url, label: label, detailKey: detail, tier: tier, bytes: b, lastModified: newest))
-            }
-        }
-        return out
-    }
 
     /// Caches em ~/.cache (padrão XDG): uv, codex, puppeteer e afins vivem aqui,
     /// não em ~/Library/Caches — por isso o scanLibrary os perdia. Tudo em
@@ -1139,6 +1161,228 @@ final class DiskScanner: ObservableObject {
         }
         return out
     }
+
+    // MARK: versões antigas (agentes de IA e runtimes)
+
+    /// Entradas de versão em `dir`, pelo nome: subpastas reais e (se
+    /// `includeFiles`) binários soltos — o Claude Code guarda um executável por
+    /// versão. Symlinks nunca entram (são atalhos pra outra versão).
+    private func versionDirs(_ dir: URL, includeFiles: Bool = false) -> [String] {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey]
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
+        ) else { return [] }
+        return items.compactMap { u in
+            guard let v = try? u.resourceValues(forKeys: keys), v.isSymbolicLink != true else { return nil }
+            if v.isDirectory == true { return u.lastPathComponent }
+            return (includeFiles && v.isRegularFile == true) ? u.lastPathComponent : nil
+        }
+    }
+
+    /// Tamanho de uma entrada de versão. Arquivo com mais de um hard link não
+    /// libera nada ao sair (o conteúdo segue no outro nome): conta 0.
+    private func versionEntrySize(_ url: URL, newest: inout Date?) -> Int64 {
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else { return 0 }
+        if (st.st_mode & S_IFMT) == S_IFREG {
+            newest = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
+            return st.st_nlink > 1 ? 0 : Int64(st.st_blocks) * 512
+        }
+        return size(of: url, newest: &newest)
+    }
+
+    /// Nome da versão (pasta direta sob `dir`) para onde o symlink `link` aponta.
+    private func versionPointed(by link: URL, under dir: URL) -> String? {
+        guard let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: link.path) else { return nil }
+        let target = URL(fileURLWithPath: dest, relativeTo: link.deletingLastPathComponent())
+            .standardizedFileURL.resolvingSymlinksInPath().path
+        let base = dir.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        guard target.hasPrefix(base) else { return nil }
+        return target.dropFirst(base.count).split(separator: "/").first.map(String.init)
+    }
+
+    /// Agentes de IA que guardam uma pasta por versão e só usam a ativa:
+    /// Claude Code, Cursor agent, Codex. Fica a em uso (pelo symlink) e a mais
+    /// nova; sem symlink resolvido não oferece nada (ver DevVersions).
+    private func scanAgentVersions() -> [CleanTarget] {
+        let specs: [(label: String, dir: String, links: [String], category: String)] = [
+            ("Claude Code", ".local/share/claude/versions", [".local/bin/claude"], "ClaudeCode"),
+            ("Cursor Agent", ".local/share/cursor-agent/versions",
+             [".local/bin/cursor-agent", ".local/bin/agent"], "CursorAgent"),
+            ("Codex", ".codex/packages/app-server-daemon/releases",
+             [".codex/packages/app-server-daemon/current"], "Codex"),
+        ]
+        var out: [CleanTarget] = []
+        for spec in specs {
+            let dir = home.appendingPathComponent(spec.dir)
+            let installed = versionDirs(dir, includeFiles: true)
+            guard installed.count > 1 else { continue }
+            var inUse = Set(spec.links.compactMap { versionPointed(by: home.appendingPathComponent($0), under: dir) })
+            // Sessões abertas seguram a versão com que começaram (lock por processo).
+            if spec.category == "ClaudeCode" { inUse.formUnion(claudeCodeLockedVersions()) }
+            for v in DevVersions.agentVersionsToOffer(installed: installed, inUse: inUse) {
+                let url = dir.appendingPathComponent(v)
+                var newest: Date? = nil
+                let b = versionEntrySize(url, newest: &newest)
+                guard b > minBytes else { continue }
+                var t = CleanTarget(url: url, label: "\(spec.label) \(v)", detailKey: \.agentOldVersion,
+                                    tier: .safe, bytes: b, lastModified: newest)
+                t.categoryOverride = spec.category
+                out.append(t)
+            }
+        }
+        return out
+    }
+
+    /// Versões do Claude Code usadas por sessões vivas: o instalador dele grava
+    /// `~/.local/state/claude/locks/<versão>#<pid>.lock` por processo. Processo
+    /// vivo (ou sem como decidir) = versão em uso.
+    private func claudeCodeLockedVersions() -> Set<String> {
+        let dir = home.appendingPathComponent(".local/state/claude/locks")
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return [] }
+        var out = Set<String>()
+        for n in names where n.hasSuffix(".lock") {
+            let base = String(n.dropLast(".lock".count))
+            let parts = base.split(separator: "#", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { continue }   // "<versão>.lock" sem pid: não diz se está vivo
+            guard let pid = Int32(parts[1]) else { out.insert(parts[0]); continue }
+            if kill(pid, 0) == 0 || errno == EPERM { out.insert(parts[0]) }
+        }
+        return out
+    }
+
+    /// Versões de runtime superadas por uma mais nova da mesma série, em nvm,
+    /// mise, pyenv e nas Pythons do uv. A em uso (padrão global) nunca sai.
+    /// Tier caution: um projeto pode estar fixado na versão antiga.
+    private func scanRuntimeVersions() -> [CleanTarget] {
+        let fm = FileManager.default
+        // (gerenciador, ferramenta, pasta das versões, versões em uso, profundidade da série)
+        var groups: [(manager: String, tool: String, dir: URL, inUse: Set<String>, depth: Int)] = []
+
+        let nvmDir = home.appendingPathComponent(".nvm/versions/node")
+        if fm.fileExists(atPath: nvmDir.path) {
+            var inUse = Set<String>()
+            if let def = try? String(contentsOf: home.appendingPathComponent(".nvm/alias/default"), encoding: .utf8) {
+                let v = def.trimmingCharacters(in: .whitespacesAndNewlines)
+                inUse.insert(v.hasPrefix("v") ? v : "v" + v)
+            }
+            groups.append(("nvm", "node", nvmDir, inUse, 1))
+        }
+
+        let miseInstalls = home.appendingPathComponent(".local/share/mise/installs")
+        if let tools = try? fm.contentsOfDirectory(atPath: miseInstalls.path) {
+            let config = (try? String(contentsOf: home.appendingPathComponent(".config/mise/config.toml"),
+                                      encoding: .utf8)) ?? ""
+            for tool in tools where !tool.hasPrefix(".") {
+                let dir = miseInstalls.appendingPathComponent(tool)
+                var inUse = Set<String>()
+                // Atalhos do mise (latest, lts, 24…) são symlinks: o destino está em uso.
+                if let entries = try? fm.contentsOfDirectory(atPath: dir.path) {
+                    for e in entries {
+                        if let v = versionPointed(by: dir.appendingPathComponent(e), under: dir) { inUse.insert(v) }
+                    }
+                }
+                // Versão fixada no config global: `tool = "x.y.z"`.
+                for line in config.split(separator: "\n") {
+                    let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                    if parts.count == 2, parts[0] == tool {
+                        inUse.insert(parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"'")))
+                    }
+                }
+                // Node: majors são as linhas LTS. Go/Ruby/Rust/Terraform/Java… são
+                // "1.x"/"3.x" pra sempre: série por major.minor.
+                groups.append(("mise", tool, dir, inUse, tool == "node" ? 1 : 2))
+            }
+        }
+
+        let pyenvDir = home.appendingPathComponent(".pyenv/versions")
+        if fm.fileExists(atPath: pyenvDir.path) {
+            let global = (try? String(contentsOf: home.appendingPathComponent(".pyenv/version"), encoding: .utf8)) ?? ""
+            var inUse = Set(global.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespaces) })
+            if let entries = try? fm.contentsOfDirectory(atPath: pyenvDir.path) {
+                for e in entries {
+                    let url = pyenvDir.appendingPathComponent(e)
+                    // virtualenv do pyenv é symlink pra <base>/envs/<nome>: a base fica.
+                    if let v = versionPointed(by: url, under: pyenvDir) { inUse.insert(v) }
+                    // Base com virtualenvs dentro nunca é oferecida (apagaria os envs).
+                    let envs = url.appendingPathComponent("envs")
+                    if let list = try? fm.contentsOfDirectory(atPath: envs.path), !list.isEmpty { inUse.insert(e) }
+                }
+            }
+            groups.append(("pyenv", "python", pyenvDir, inUse, 2))
+        }
+
+        let uvPython = home.appendingPathComponent(".local/share/uv/python")
+        if fm.fileExists(atPath: uvPython.path) {
+            groups.append(("uv", "python", uvPython, [], 2))
+        }
+
+        var out: [CleanTarget] = []
+        for g in groups {
+            let installed = versionDirs(g.dir)
+            for (v, newer) in DevVersions.runtimeVersionsToOffer(installed: installed, inUse: g.inUse,
+                                                                 seriesDepth: g.depth) {
+                let url = g.dir.appendingPathComponent(v)
+                var newest: Date? = nil
+                let b = size(of: url, newest: &newest)
+                guard b > minBytes else { continue }
+                var t = CleanTarget(url: url, label: "\(g.tool) \(v) (\(g.manager))",
+                                    detailKey: \.runtimeOldVersion,
+                                    detailOverride: L10n.runtimeOldVersionDetail(newer: newer),
+                                    tier: .caution, bytes: b, lastModified: newest)
+                t.categoryOverride = "runtime:\(g.manager):\(g.tool)"
+                out.append(t)
+            }
+        }
+        return out
+    }
+
+    /// ~/Library/Application Support aberto por app (era um bloco único de
+    /// dezenas de GB). Pastas ≥ 500 MB viram itens info; o resto, um item
+    /// "outros". Pasta sem app instalado correspondente ganha o aviso de
+    /// possível sobra. As nomeadas por bundle-id órfão já saem no
+    /// scanOrphanedAppData (caution) e não se repetem aqui.
+    private func scanAppSupport() -> [CleanTarget] {
+        let root = home.appendingPathComponent("Library/Application Support")
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+        ) else { return [] }
+        let apps = installedApps()
+        var out: [CleanTarget] = []
+        var rest: Int64 = 0
+        var leftovers = 0
+        var leftoverBytes: Int64 = 0
+        for item in items {
+            let name = item.lastPathComponent
+            let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let total = size(of: item)
+            let orphanByID = name.filter({ $0 == "." }).count >= 2
+                && !name.lowercased().hasPrefix("com.apple.") && !apps.ids.contains(name.lowercased())
+            if orphanByID { continue }   // já listado pelo scanOrphanedAppData
+            // Desconta subpastas que já são item próprio (ex.: Claude/vm_bundles).
+            let prefix = "Library/Application Support/\(name)/"
+            let nested = Self.librarySpecs.filter { $0.0.hasPrefix(prefix) }
+                .reduce(Int64(0)) { $0 + size(of: home.appendingPathComponent($1.0)) }
+            let b = max(0, total - nested)
+            guard isDir, b >= Self.appSupportItemMinBytes else { rest += b; continue }
+            let belongs = DevVersions.belongsToInstalledApp(folder: name, bundleIDs: apps.ids, appNames: apps.names)
+            if !belongs { leftovers += 1; leftoverBytes += b }
+            var t = CleanTarget(url: item, label: name,
+                                detailKey: belongs ? \.appSupportDetail : \.appSupportMaybeLeftover,
+                                tier: .info, bytes: b)
+            t.categoryOverride = "appsupport:\(name)"
+            out.append(t)
+        }
+        if rest > minBytes {
+            var t = CleanTarget(url: root, label: "Application Support", detailKey: \.appSupportRest,
+                                tier: .info, bytes: rest)
+            t.categoryOverride = "appsupport:other"
+            out.append(t)
+        }
+        Analytics.appSupportBreakdown(items: out.count, leftovers: leftovers, leftoverBytes: leftoverBytes)
+        return out
+    }
+    static let appSupportItemMinBytes: Int64 = 500_000_000
 
     /// Repo Git acidental na Home. Um `git init/add` errado em ~ passa a rastrear
     /// a casa inteira e incha pra dezenas de GB. Quem versiona dotfiles usa repo
@@ -1377,20 +1621,27 @@ final class DiskScanner: ObservableObject {
     /// Bundle IDs dos apps instalados (lê CFBundleIdentifier dos .app). Base pra
     /// achar dados órfãos: pasta nomeada por bundle-id cujo app não existe mais.
     private func installedBundleIDs() -> Set<String> {
+        installedApps().ids
+    }
+
+    /// Bundle IDs (minúsculos) e nomes dos .app instalados.
+    private func installedApps() -> (ids: Set<String>, names: Set<String>) {
         let fm = FileManager.default
         let dirs = ["/Applications", "/Applications/Utilities", "/System/Applications",
                     home.appendingPathComponent("Applications").path]
         var ids = Set<String>()
+        var names = Set<String>()
         for dir in dirs {
             guard let apps = try? fm.contentsOfDirectory(atPath: dir) else { continue }
             for app in apps where app.hasSuffix(".app") {
+                names.insert((app as NSString).deletingPathExtension)
                 if let d = NSDictionary(contentsOfFile: "\(dir)/\(app)/Contents/Info.plist"),
                    let id = d["CFBundleIdentifier"] as? String {
                     ids.insert(id.lowercased())
                 }
             }
         }
-        return ids
+        return (ids, names)
     }
 
     /// Dados de apps que você não tem mais instalados: pastas em Containers e
@@ -1486,12 +1737,13 @@ final class DiskScanner: ObservableObject {
         for (cat, cur) in current where cur >= minBytes {
             // Categoria que a medição de referência ainda não sabia medir: não é
             // crescimento, é o app enxergando algo pela 1ª vez. Sem alerta.
-            if SizeLog.versionedCategories.contains(cat) && !base.measures.contains(cat) { continue }
+            if let key = SizeLog.versionKey(cat), !base.measures.contains(key) { continue }
+            let name = SizeLog.displayName(cat)
             let label: String?
             if base.cats[cat] == nil {
-                label = cur >= newBig ? L10n.growthNew(name: cat, size: fmt(cur)) : nil
+                label = cur >= newBig ? L10n.growthNew(name: name, size: fmt(cur)) : nil
             } else if let p = base.cats[cat], cur - p >= grew {
-                label = L10n.growthGrew(name: cat, size: fmt(cur - p), days: days)
+                label = L10n.growthGrew(name: name, size: fmt(cur - p), days: days)
             } else {
                 label = nil
             }
@@ -1525,7 +1777,6 @@ final class DiskScanner: ObservableObject {
     private func scanInfo() -> [CleanTarget] {
         let specs: [(String, String, KeyPath<L, String>)] = [
             ("Library/Developer/CoreSimulator", "CoreSimulator", \.coreSimulatorDetail),
-            ("Library/Application Support", "Application Support", \.appSupportDetail),
             ("Downloads", "Downloads", \.downloadsDetail),
             ("Documents", "Documents", \.documentsDetail),
             ("Desktop", "Desktop", \.desktopDetail),
@@ -1550,10 +1801,19 @@ final class DiskScanner: ObservableObject {
             forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage {
             let (free, _) = diskSpace()
             let purgeable = important - free
+            let snapshots = localSnapshotDates()
+            Analytics.localSnapshots(count: snapshots.count, oldest: snapshots.min())
             if purgeable > minBytes {
+                // Com snapshots, o detalhe diz quantos e desde quando (o macOS às
+                // vezes não os purga sozinho; o botão de thinning resolve).
+                let note = snapshots.min().map {
+                    L10n.snapshotsNote(count: snapshots.count, oldest: relativeAge($0))
+                }
                 out.append(CleanTarget(url: home, labelKey: \.purgeableLabel,
-                                       detailKey: \.purgeableDetail, tier: .info, bytes: purgeable,
-                                       canThinSnapshots: hasLocalSnapshots()))
+                                       detailKey: \.purgeableDetail,
+                                       detailOverride: note.map { "\(L10n.purgeableDetail) \($0)" },
+                                       tier: .info, bytes: purgeable,
+                                       canThinSnapshots: !snapshots.isEmpty))
             }
         }
         return out
@@ -2032,18 +2292,28 @@ final class DiskScanner: ObservableObject {
         }
     }
 
-    /// Há snapshots locais do Time Machine? (o grosso do purgeable). Sem admin.
-    private func hasLocalSnapshots() -> Bool {
+    /// Datas dos snapshots locais do Time Machine (o grosso do purgeable). Sem admin.
+    /// Nome: com.apple.TimeMachine.2026-12-09-001122.local
+    private func localSnapshotDates() -> [Date] {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/tmutil")
         p.arguments = ["listlocalsnapshots", "/"]
         let out = Pipe()
         p.standardOutput = out
         p.standardError = Pipe()
-        guard (try? p.run()) != nil else { return false }
+        guard (try? p.run()) != nil else { return [] }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        return (String(data: data, encoding: .utf8) ?? "").contains("com.apple.TimeMachine")
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd-HHmmss"
+        return (String(data: data, encoding: .utf8) ?? "")
+            .split(whereSeparator: \.isNewline)
+            .compactMap { line -> Date? in
+                guard let r = line.range(of: "com.apple.TimeMachine.") else { return nil }
+                let stamp = line[r.upperBound...].prefix(17)
+                return f.date(from: String(stamp))
+            }
     }
 
     /// Espaço purgeável agora (capacidade "importante" − livre real).

@@ -68,7 +68,27 @@ enum SizeLog {
     /// medição depois de atualizar parece "apareceu do nada" e dispara um
     /// alerta de crescimento falso. Ao criar um scanner novo, inclua a
     /// categoria aqui.
-    static let versionedCategories: Set<String> = ["worktree"]
+    static let versionedCategories: Set<String> = [
+        "worktree",
+        // 1.18: updaters de apps, versões antigas de agentes de IA, Xcode/Claude
+        "AppUpdater", "ClaudeCode", "CursorAgent", "Codex",
+        "vm_bundles", "AppInstallationBinaryDeltas", "Toolchains-disabled",
+    ]
+    /// Mesma ideia pra categorias de nome dinâmico (uma por app ou runtime).
+    static let versionedPrefixes: [String] = ["appsupport:", "runtime:"]
+
+    /// Chave de versão da categoria (ela mesma ou o prefixo), ou nil se a
+    /// categoria sempre foi medida.
+    static func versionKey(_ cat: String) -> String? {
+        if versionedCategories.contains(cat) { return cat }
+        return versionedPrefixes.first { cat.hasPrefix($0) }
+    }
+
+    /// Nome pra exibir no alerta (sem o prefixo técnico).
+    static func displayName(_ cat: String) -> String {
+        guard let p = versionedPrefixes.first(where: { cat.hasPrefix($0) }) else { return cat }
+        return String(cat.dropFirst(p.count))
+    }
     /// No máx 1 snapshot a cada 6h — vários scans/dia não incham o defaults.
     static let minInterval = 21_600.0
 
@@ -78,7 +98,7 @@ enum SizeLog {
         var raw = d.array(forKey: Prefs.sizeHistory) as? [[String: Any]] ?? []
         if let lastTs = raw.first?["ts"] as? Double, now - lastTs < minInterval { return }
         raw.insert(["ts": now, "cats": cats.mapValues { Double($0) },
-                    "measures": Array(versionedCategories).sorted()], at: 0)
+                    "measures": (Array(versionedCategories) + versionedPrefixes).sorted()], at: 0)
         d.set(Array(raw.prefix(maxSnaps)), forKey: Prefs.sizeHistory)
     }
 
