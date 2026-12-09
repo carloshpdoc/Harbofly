@@ -62,13 +62,18 @@ final class AppUninstaller: ObservableObject {
         guard !selected.isEmpty, !deleting else { return }
         deleting = true
         let urls = selected.flatMap { $0.allPaths }
-        let freed = selected.reduce(Int64(0)) { $0 + $1.totalBytes }
+        let appCount = selected.count
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            // Conta só o que de fato foi pra Lixeira (medido antes de mover).
+            var freed: Int64 = 0
             for url in urls {
-                try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                let b = self?.size(of: url) ?? 0
+                if (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) != nil { freed += b }
             }
+            let freedFinal = freed
             DispatchQueue.main.async {
-                self?.lastFreedBytes = freed
+                CleanLog.record(bytes: freedFinal, count: appCount, byCategory: ["uninstall": freedFinal])
+                self?.lastFreedBytes = freedFinal
                 self?.justFinished = true
                 self?.deleting = false
                 self?.scan()

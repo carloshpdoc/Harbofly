@@ -2011,7 +2011,9 @@ final class DiskScanner: ObservableObject {
             // quebrado. Os simuladores DISPONÍVEIS (o grosso do espaço) não são
             // tocados: isso se gerencia no Xcode, e por isso é tier informativo.
             let count = self?.unavailableSimulatorCount() ?? 0
+            var freed: Int64 = 0
             if count > 0 {
+                let before = self?.simulatorDevicesBytes() ?? 0
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
                 p.arguments = ["simctl", "delete", "unavailable"]
@@ -2019,8 +2021,11 @@ final class DiskScanner: ObservableObject {
                 p.standardError = Pipe()
                 try? p.run()
                 p.waitUntilExit()
+                freed = max(0, before - (self?.simulatorDevicesBytes() ?? before))
             }
+            let freedFinal = freed
             DispatchQueue.main.async {
+                CleanLog.record(bytes: freedFinal, count: count, byCategory: ["simulators": freedFinal])
                 self?.simDeleteDone = count
                 if count > 0 { self?.scan() }
             }
@@ -2203,6 +2208,7 @@ final class DiskScanner: ObservableObject {
             let runtimes = self?.collectRuntimes() ?? []
             let result = (ok: ok, failed: failed, freed: freed, neverUsed: neverUsed)
             DispatchQueue.main.async {
+                CleanLog.record(bytes: result.freed, count: result.ok, byCategory: ["simRuntimes": result.freed])
                 Analytics.runtimesDeleted(ok: result.ok, failed: result.failed,
                                           neverUsed: result.neverUsed, freedBytes: result.freed)
                 self?.runtimeSpecificDeleteDone = (ok, failed, reason)
@@ -2257,6 +2263,7 @@ final class DiskScanner: ObservableObject {
     func deleteSimulators(_ udids: [String]) {
         guard !udids.isEmpty else { return }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let before = self?.simulatorDevicesBytes() ?? 0
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
             p.arguments = ["simctl", "delete"] + udids
@@ -2265,13 +2272,21 @@ final class DiskScanner: ObservableObject {
             try? p.run()
             p.waitUntilExit()
             let ok = p.terminationStatus == 0
+            let freed = max(0, before - (self?.simulatorDevicesBytes() ?? before))
             let refreshed = self?.collectSimulators() ?? []
             DispatchQueue.main.async {
+                CleanLog.record(bytes: freed, count: ok ? udids.count : 0, byCategory: ["simulators": freed])
                 self?.simSpecificDeleteDone = ok ? udids.count : 0
                 self?.simulators = refreshed
                 if ok { self?.scan() }
             }
         }
+    }
+
+    /// Tamanho da pasta dos simuladores, pra medir o liberado de verdade ao
+    /// apagar via simctl (que não diz quanto liberou).
+    private func simulatorDevicesBytes() -> Int64 {
+        size(of: home.appendingPathComponent("Library/Developer/CoreSimulator/Devices"))
     }
 
     /// Esvazia a Lixeira de verdade — mover pra Lixeira só libera espaço aqui.
