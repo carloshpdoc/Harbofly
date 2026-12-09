@@ -91,6 +91,9 @@ enum Prefs {
     /// mostraram que a maioria limpa 1-2x e nunca gatilhava a oferta (só 8 de
     /// 22 usuários a viam) — baixado pra 2 pra ampliar a descoberta.
     static let autoOfferThreshold = 2
+    /// Mínimo no tier seguro pra mostrar a faixa "liberar X GB com segurança".
+    /// Abaixo disso o atalho não vale o espaço na tela.
+    static let quickCleanMinBytes: Int64 = 1_000_000_000
     /// Tiers recolhidos na lista do cleaner (chaves `Tier.key` separadas por vírgula).
     static let collapsedTiers = "collapsedTiers"
     /// Ordem das seções do cleaner (chaves `Tier.key` separadas por vírgula).
@@ -489,8 +492,10 @@ final class DiskScanner: ObservableObject {
                 if !self.landscapeReported {
                     self.landscapeReported = true
                     Analytics.ecosystems(self.detectedEcosystems())
-                    let unrec = self.unrecognizedCaches()
-                    Analytics.cacheUnrecognized(count: unrec.count, totalBytes: unrec.bytes)
+                    let unrec = self.unrecognizedCacheDirs()
+                    Analytics.cacheUnrecognized(count: unrec.count,
+                                                totalBytes: unrec.reduce(0) { $0 + $1.bytes })
+                    Analytics.cacheUnrecognizedItems(unrec.map { ($0.url.lastPathComponent, $0.bytes) })
                 }
             }
             DispatchQueue.main.async {
@@ -1567,11 +1572,9 @@ final class DiskScanner: ObservableObject {
         return found
     }
 
-    /// TIER 1 — caches grandes em ~/Library/Caches que não reconhecemos: só
-    /// contagem + total (sem nomes, pra não vazar bundle-id de app próprio).
-    /// Subpastas grandes (≥500MB) de ~/Library/Caches fora da lista de alvos
-    /// conhecidos. Base tanto da métrica (count+GB, SEM nomes) quanto dos itens
-    /// info mostrados ao usuário — o nome (bundle-id/ferramenta) fica só na tela.
+    /// TIER 1 — caches grandes em ~/Library/Caches que não reconhecemos.
+    /// Subpastas grandes (≥500MB) fora da lista de alvos conhecidos. Base da
+    /// métrica (count+GB + nome da pasta por item) e dos itens info na tela.
     private func unrecognizedCacheDirs() -> [(url: URL, bytes: Int64)] {
         let caches = home.appendingPathComponent("Library/Caches")
         guard let items = try? FileManager.default.contentsOfDirectory(
@@ -1589,14 +1592,11 @@ final class DiskScanner: ObservableObject {
         return out
     }
 
-    private func unrecognizedCaches() -> (count: Int, bytes: Int64) {
-        let dirs = unrecognizedCacheDirs()
-        return (dirs.count, dirs.reduce(0) { $0 + $1.bytes })
-    }
 
     /// Mostra os caches grandes não-reconhecidos como itens info (revela no
     /// Finder). Turns os "246 GB invisíveis" da métrica em valor que o usuário
-    /// captura sozinho — sem enviar nome nenhum (só a métrica agregada sai).
+    /// captura sozinho. O nome da pasta vai pro analytics (cacheUnrecognizedItems)
+    /// pra saber quais caches o app deve passar a reconhecer.
     private func scanUnrecognizedCaches() -> [CleanTarget] {
         unrecognizedCacheDirs().map {
             CleanTarget(url: $0.url, label: $0.url.lastPathComponent,
@@ -2826,6 +2826,7 @@ struct ContentView: View {
                     .fixedSize()
                 }
                 if !scanner.worktreeUndo.isEmpty { worktreeUndoBanner }
+                if showQuickClean { quickCleanBanner }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         if safe.isEmpty && caution.isEmpty && info.isEmpty {
@@ -3011,6 +3012,48 @@ struct ContentView: View {
     }
 
     /// Depois de remover worktrees: como trazer de volta (fica até fechar).
+    /// Atalho pra quem escaneia e não limpa nada: o tier seguro inteiro em um
+    /// clique. Só seleciona e abre a mesma confirmação do botão de excluir —
+    /// nada sai do disco sem o usuário confirmar.
+    private var showQuickClean: Bool {
+        !scanner.scanning && !scanner.deleting && selection.isEmpty && cleanerQuery.isEmpty
+            && safeBytes >= Prefs.quickCleanMinBytes
+    }
+
+    private var safeBytes: Int64 { safeTargets.reduce(0) { $0 + $1.bytes } }
+
+    private var quickCleanBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.shield").foregroundStyle(.green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L10n.quickCleanTitle(fmt(safeBytes))).font(.callout).bold()
+                Text(L10n.quickCleanSub).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Button(L10n.quickCleanButton(fmt(safeBytes))) {
+                Analytics.quickClean("clicked")
+                selection = Set(safeTargets.map { $0.id })
+                startDeleteConfirmation()
+            }
+            .buttonStyle(.borderedProminent).tint(.green)
+        }
+        .padding(8)
+        .background(Color.green.opacity(0.10))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .onAppear { Analytics.quickClean("shown") }
+    }
+
+    /// Abre o diálogo de confirmação da exclusão com a seleção atual.
+    private func startDeleteConfirmation() {
+        Analytics.deleteClicked(mode: deletePermanently ? "permanent" : "trash",
+                                itemCount: selection.count)
+        let cats = Dictionary(grouping: selectedTargets, by: { $0.category })
+            .mapValues { $0.reduce(Int64(0)) { $0 + $1.bytes } }
+        Analytics.deleteSelected(byCategory: cats)
+        confirming = true
+    }
+
     private var worktreeUndoBanner: some View {
         HStack(spacing: 8) {
             Image(systemName: "arrow.uturn.backward.circle").foregroundStyle(.blue)
@@ -3440,12 +3483,7 @@ struct ContentView: View {
                     }
                 } else {
                     Button {
-                        Analytics.deleteClicked(mode: deletePermanently ? "permanent" : "trash",
-                                                itemCount: selection.count)
-                        let cats = Dictionary(grouping: selectedTargets, by: { $0.category })
-                            .mapValues { $0.reduce(Int64(0)) { $0 + $1.bytes } }
-                        Analytics.deleteSelected(byCategory: cats)
-                        confirming = true
+                        startDeleteConfirmation()
                     } label: {
                         Text(selection.isEmpty ? L10n.delete : L10n.deleteWithSize(fmt(selectedBytes)))
                     }

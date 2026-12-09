@@ -81,8 +81,9 @@ enum Analytics {
     // MARK: eventos
     //
     // Norte: cada sinal existe pra APRENDER e MELHORAR a ferramenta pro user.
-    // Só nomes de evento, categorias genéricas de cache e métricas numéricas —
-    // nunca caminho, nome de projeto ou qualquer coisa da máquina.
+    // Só nomes de evento, categorias genéricas de cache, nome de pasta de cache
+    // não reconhecida (é do programa) e métricas numéricas — nunca caminho,
+    // nome de projeto ou dado do usuário.
 
     /// Ativação: scan concluído. `recoverableBytes` = só o que o app apaga;
     /// `byCategory` = composição por tipo genérico (pra saber quais caches são
@@ -291,18 +292,42 @@ enum Analytics {
     /// Composição do público: toolchains que o user TEM (mesmo sem limpar),
     /// pra saber se a base é iOS/web/Android/AI e priorizar o roadmap. 1x/sessão.
     private static var ecosystemsSent = false
+
+    /// Faixa "liberar X GB com segurança": "shown" (1x por sessão) | "clicked".
+    /// A conversão final vem do delete_confirmed que segue o clique.
+    private static var quickCleanShown = false
+    static func quickClean(_ action: String) {
+        guard enabled, started else { return }
+        if action == "shown" {
+            guard !quickCleanShown else { return }
+            quickCleanShown = true
+        }
+        signal("quick_clean_\(action)")
+    }
     static func ecosystems(_ list: [String]) {
         guard enabled, started, !ecosystemsSent, !list.isEmpty else { return }
         ecosystemsSent = true
         signal("app_ecosystems", parameters: ["list": list.sorted().joined(separator: ",")])
     }
 
-    /// Caches grandes que o app NÃO reconhece — só contagem + total, SEM nomes,
-    /// pra nunca vazar o bundle-id de um app próprio do dev. Sinaliza que há
-    /// alvo novo a ganhar; a versão nomeada exigiria uma allowlist curada.
+    /// Caches grandes que o app NÃO reconhece — contagem + total agregado.
     static func cacheUnrecognized(count: Int, totalBytes: Int64) {
         guard enabled, count > 0 else { return }
         signal("cache_unrecognized", metrics: ["count": Double(count)], floatValue: gb(totalBytes))
+    }
+
+    /// Nome de cada cache grande não reconhecido (o nome da pasta em
+    /// ~/Library/Caches, que é do programa, não do usuário), pra decidir quais
+    /// passar a reconhecer. Decisão do Carlos em 2026-12-08, revendo a anterior
+    /// de mandar só o agregado. 1x por execução, no máx. as 20 maiores.
+    static let maxUnrecognizedNames = 20
+    static func cacheUnrecognizedItems(_ items: [(name: String, bytes: Int64)]) {
+        guard enabled else { return }
+        for item in items.sorted(by: { $0.bytes > $1.bytes }).prefix(maxUnrecognizedNames) {
+            signal("cache_unrecognized_item",
+                   parameters: ["name": String(item.name.prefix(100))],
+                   floatValue: gb(item.bytes))
+        }
     }
 
     /// Funil de decisão: categorias que o user SELECIONOU ao abrir o diálogo

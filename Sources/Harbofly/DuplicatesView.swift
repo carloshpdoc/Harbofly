@@ -99,19 +99,20 @@ struct DuplicatesView: View {
     }
 
     private var foldersRow: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(roots, id: \.self) { chip($0) }
+        // Chips quebram linha em vez de rolar na horizontal: o ScrollView sem
+        // indicador cortava a 4ª pasta no meio ("P…") e parecia bug.
+        HStack(alignment: .top, spacing: 8) {
+            WrapLayout(spacing: 6) {
+                ForEach(roots, id: \.self) { chip($0) }
+                Button {
+                    addFolder()
+                } label: {
+                    Image(systemName: "folder.badge.plus")
                 }
+                .buttonStyle(.plain).foregroundStyle(.blue)
+                .help(L10n.dupAddFolder)
             }
-            Button {
-                addFolder()
-            } label: {
-                Image(systemName: "folder.badge.plus")
-            }
-            .buttonStyle(.plain).foregroundStyle(.blue)
-            .help(L10n.dupAddFolder)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             Button(hasScanned ? L10n.rescan : L10n.dupFind) { runScan() }
                 .buttonStyle(.borderedProminent)
@@ -371,5 +372,51 @@ struct FileThumb: View {
                 }
             }
         }
+    }
+}
+
+/// Layout que põe os filhos lado a lado e quebra linha quando falta largura.
+private struct WrapLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
+        let width = rows.map { $0.width }.max() ?? 0
+        let height = rows.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(rows.count - 1, 0))
+        return CGSize(width: proposal.width ?? width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(width: bounds.width, subviews: subviews) {
+            var x = bounds.minX
+            for i in row.indices {
+                let size = subviews[i].sizeThatFits(.unspecified)
+                subviews[i].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2),
+                                  proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+
+    private struct Row { var indices: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = []
+        var current = Row()
+        for i in subviews.indices {
+            let size = subviews[i].sizeThatFits(.unspecified)
+            let needed = current.indices.isEmpty ? size.width : current.width + spacing + size.width
+            if needed > width, !current.indices.isEmpty {
+                rows.append(current)
+                current = Row()
+            }
+            current.width = current.indices.isEmpty ? size.width : current.width + spacing + size.width
+            current.height = max(current.height, size.height)
+            current.indices.append(i)
+        }
+        if !current.indices.isEmpty { rows.append(current) }
+        return rows
     }
 }
