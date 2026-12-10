@@ -294,6 +294,39 @@ struct SimRuntime: Identifiable {
 /// trabalho pra chamadora (leitura só após a barreira do semáforo).
 private final class ResultBox<T> { var value: T?; init() {} }
 
+/// Tempo de cada scanner do scan corrente, pra saber onde um scan lento gasta.
+/// Escrito pela thread do scan e lido pelo watchdog na main, por isso o lock.
+/// Os nomes são fixos (ids dos scanners), nunca caminho.
+final class ScanTimings {
+    private let lock = NSLock()
+    private var current = ""
+    private var done: [(name: String, ms: Int)] = []
+    private var timeouts = 0
+
+    func reset() { lock.lock(); current = ""; done = []; timeouts = 0; lock.unlock() }
+    func begin(_ name: String) { lock.lock(); current = name; lock.unlock() }
+    func end(_ name: String, ms: Int, timedOut: Bool) {
+        lock.lock()
+        done.append((name, ms))
+        if timedOut { timeouts += 1 }
+        current = ""
+        lock.unlock()
+    }
+    /// Scanner rodando agora ("" entre um e outro ou depois do último).
+    var stage: String { lock.lock(); defer { lock.unlock() }; return current }
+    var boundedTimeouts: Int { lock.lock(); defer { lock.unlock() }; return timeouts }
+    func slowest(_ n: Int) -> [(name: String, ms: Int)] {
+        lock.lock(); defer { lock.unlock() }
+        return Self.slowest(done, n)
+    }
+    /// Os `n` mais lentos, do maior pro menor (empate: ordem de execução).
+    static func slowest(_ timings: [(name: String, ms: Int)], _ n: Int) -> [(name: String, ms: Int)] {
+        Array(timings.enumerated()
+            .sorted { $0.element.ms != $1.element.ms ? $0.element.ms > $1.element.ms : $0.offset < $1.offset }
+            .prefix(max(0, n)).map(\.element))
+    }
+}
+
 /// Roda `/usr/bin/git` e devolve o stdout (nil se o git faltar ou falhar).
 /// Local, sem rede. Função livre (sem `self`) pra ser chamada também de dentro
 /// do closure `[weak self]` do delete().
@@ -489,6 +522,9 @@ final class DiskScanner: ObservableObject {
         scanGeneration &+= 1
         let gen = scanGeneration
         let startedAt = Date()
+        // Próprio de cada scan: o watchdog libera a UI e um scan novo pode
+        // começar enquanto este ainda roda, então nada de estado compartilhado.
+        let timings = ScanTimings()
         // Zera a lista já: o streaming abaixo repopula progressivamente. Sem isso,
         // o resultado do scan anterior fica visível misturado com os itens novos.
         targets = []
@@ -499,7 +535,8 @@ final class DiskScanner: ObservableObject {
         // streaming e libera a UI. gen evita que um watchdog velho mate um scan novo.
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.scanWatchdogSeconds) { [weak self] in
             guard let self = self, self.scanning, self.scanGeneration == gen else { return }
-            Analytics.failure("scan", reason: "watchdog", count: self.targets.count)
+            Analytics.failure("scan", reason: "watchdog", count: self.targets.count,
+                              stage: timings.stage)
             self.scanning = false
             self.lastScan = Date()
         }
@@ -509,7 +546,7 @@ final class DiskScanner: ObservableObject {
             // Streaming: cada scanner que termina já joga seus itens na tela
             // (ordenados por tamanho), pro usuário ver os grandes recuperáveis em
             // segundos em vez de esperar a varredura inteira num disco cheio.
-            let found = self.collectAll { batch in
+            let found = self.collectAll(timings: timings) { batch in
                 DispatchQueue.main.async {
                     guard self.scanGeneration == gen else { return }   // rescan/limpeza começou outro
                     var seen = Set(self.targets.map { $0.url.path })
@@ -565,7 +602,9 @@ final class DiskScanner: ObservableObject {
                                        freeRatio: freeRatio, byCategory: byCategory,
                                        growthBadges: growth.notes.count,
                                        growthAggregates: growth.standalone.count,
-                                       trigger: self.currentScanTrigger)
+                                       trigger: self.currentScanTrigger,
+                                       slowest: timings.slowest(2),
+                                       boundedTimeouts: timings.boundedTimeouts)
                 self.reportWorktreeLandscape()
                 self.reportUIPrefs()
                 if self.pendingAutoClean {
@@ -766,11 +805,15 @@ final class DiskScanner: ObservableObject {
     /// cheio faz a varredura levar dezenas de segundos). O CLI passa nil e só usa
     /// o retorno final. A ordem dos scanners é do mais valioso pro menos (dev
     /// primeiro) pra o usuário ver logo os grandes recuperáveis.
-    func collectAll(onBatch: (([CleanTarget]) -> Void)? = nil) -> [CleanTarget] {
+    func collectAll(timings: ScanTimings = ScanTimings(),
+                    onBatch: (([CleanTarget]) -> Void)? = nil) -> [CleanTarget] {
         unsavedCache.removeAll()
         var found: [CleanTarget] = []
-        func run(_ f: () -> [CleanTarget]) {
+        func run(_ name: String, _ f: () -> [CleanTarget], timedOut: (() -> Bool)? = nil) {
+            timings.begin(name)
+            let t0 = Date()
             let r = f()
+            timings.end(name, ms: Int(Date().timeIntervalSince(t0) * 1000), timedOut: timedOut?() ?? false)
             if let onBatch, !r.isEmpty { onBatch(r) }
             found += r
         }
@@ -779,21 +822,27 @@ final class DiskScanner: ObservableObject {
         // usuário) rodam com teto de tempo: se o getattrlistbulk travar no kernel,
         // a thread é abandonada e o scan segue, em vez de wedgar a varredura toda.
         // (O CLI roda direto, sem teto: o Terminal tem Full Disk Access e não trava.)
-        func runBounded(_ f: @escaping () -> [CleanTarget]) {
-            guard onBatch != nil else { return run(f) }   // CLI: sem teto
-            run { self.bounded(Self.folderScanTimeout, f) ?? [] }
+        func runBounded(_ name: String, _ f: @escaping () -> [CleanTarget]) {
+            guard onBatch != nil else { return run(name, f) }   // CLI: sem teto
+            var hitTimeout = false
+            run(name, {
+                guard let r = self.bounded(Self.folderScanTimeout, f) else { hitTimeout = true; return [] }
+                return r
+            }, timedOut: { hitTimeout })
         }
         // Ordem: primeiro os scanners de tiers LIMPÁVEIS que não tocam áreas de
         // nuvem; por último os que varrem Containers/Application Support/pastas do
         // usuário (suscetíveis a wedge) — e esses com teto de tempo.
-        run(scanDevelopment); run(scanDerivedData); run(scanLibrary)
-        run(scanDocker); run(scanCacheHome); run(scanStrayGit); run(scanAppUpdaterCaches)
-        run(scanAgentVersions); run(scanRuntimeVersions)
-        run(scanDeviceSupportVersions); run(scanOrphanedLeftovers); run(scanGitBloat)
-        run(scanWorktrees)
-        run(scanTrash); run(scanVMDisks); run(scanUnrecognizedCaches)
-        runBounded(scanOrphanedAppData); runBounded(scanInfo); runBounded(scanAppSupport)
-        runBounded(scanBigFiles)
+        run("development", scanDevelopment); run("derived_data", scanDerivedData)
+        run("library", scanLibrary); run("docker", scanDocker); run("cache_home", scanCacheHome)
+        run("stray_git", scanStrayGit); run("updater_caches", scanAppUpdaterCaches)
+        run("agent_versions", scanAgentVersions); run("runtime_versions", scanRuntimeVersions)
+        run("device_support", scanDeviceSupportVersions); run("orphaned_leftovers", scanOrphanedLeftovers)
+        run("git_bloat", scanGitBloat); run("worktrees", scanWorktrees)
+        run("trash", scanTrash); run("vm_disks", scanVMDisks)
+        run("unrecognized_caches", scanUnrecognizedCaches)
+        runBounded("orphaned_app_data", scanOrphanedAppData); runBounded("info", scanInfo)
+        runBounded("app_support", scanAppSupport); runBounded("big_files", scanBigFiles)
         // Dedupe por path: scanners podem se sobrepor (ex.: órfão curado vs
         // generalizado no mesmo bundle-id). Mantém a primeira ocorrência.
         var seen = Set<String>()

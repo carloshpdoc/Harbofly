@@ -168,7 +168,8 @@ enum Analytics {
 
     static func scanFinished(durationMs: Int, itemCount: Int, recoverableBytes: Int64,
                              freeRatio: Double, byCategory: [String: Int64],
-                             growthBadges: Int = 0, growthAggregates: Int = 0, trigger: String = "other") {
+                             growthBadges: Int = 0, growthAggregates: Int = 0, trigger: String = "other",
+                             slowest: [(name: String, ms: Int)] = [], boundedTimeouts: Int = 0) {
         guard enabled else { return }
         if configured, !UserDefaults.standard.bool(forKey: Prefs.firstScanSent) {
             UserDefaults.standard.set(true, forKey: Prefs.firstScanSent)
@@ -179,12 +180,22 @@ enum Analytics {
             if let last = lastBackgroundScanSent, Date().timeIntervalSince(last) < backgroundScanInterval { return }
             lastBackgroundScanSent = Date()
         }
-        signal("scan_finished", parameters: ["trigger": trigger],
-               metrics: ["item_count": Double(itemCount), "duration_ms": Double(durationMs),
-                         "free_pct": (freeRatio * 100).rounded(),
-                         // Avisos de crescimento: selo no próprio item × linha de soma.
-                         "growth_badges": Double(growthBadges),
-                         "growth_aggregates": Double(growthAggregates)],
+        var parameters = ["trigger": trigger]
+        var metrics: [String: Double] = [
+            "item_count": Double(itemCount), "duration_ms": Double(durationMs),
+            "free_pct": (freeRatio * 100).rounded(),
+            // Avisos de crescimento: selo no próprio item × linha de soma.
+            "growth_badges": Double(growthBadges),
+            "growth_aggregates": Double(growthAggregates),
+            // Scanners com teto que estouraram (pasta travada no kernel).
+            "bounded_timeouts": Double(boundedTimeouts)]
+        // Onde o scan gastou: os 2 scanners mais lentos (id fixo, nunca caminho).
+        for (i, s) in slowest.prefix(2).enumerated() {
+            let key = i == 0 ? "slowest" : "slowest2"
+            parameters[key] = s.name
+            metrics[key + "_ms"] = Double(s.ms)
+        }
+        signal("scan_finished", parameters: parameters, metrics: metrics,
                floatValue: gb(recoverableBytes), background: background)
         // Composição (presença + peso de cada categoria): 1x por dia, não a cada
         // scan (medido: 143 mil eventos/mês, ruído que afogava o resto).
@@ -437,9 +448,12 @@ enum Analytics {
     /// Algo deu errado pro usuário. `category` = onde (delete, scan, uninstall,
     /// account, sync…); `reason` = motivo genérico; `kind` = categoria genérica
     /// do item; `count` = quantos itens falharam. Nunca caminho nem nome.
-    static func failure(_ category: String, reason: String? = nil, kind: String? = nil, count: Int? = nil) {
+    static func failure(_ category: String, reason: String? = nil, kind: String? = nil, count: Int? = nil,
+                        stage: String? = nil) {
         guard enabled else { return }
         var parameters = ["category": category]
+        // Etapa em andamento quando falhou (ex.: scanner do scan no watchdog).
+        if let stage, !stage.isEmpty { parameters["stage"] = String(stage.prefix(40)) }
         if let reason { parameters["reason"] = String(reason.prefix(100)) }
         // Categoria genérica do item que falhou (ex.: DerivedData), nunca caminho.
         if let kind { parameters["kind"] = AnalyticsCategory.sanitize(kind) }

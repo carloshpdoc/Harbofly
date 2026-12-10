@@ -19,7 +19,7 @@ enum CLI {
     static func run(_ args: [String]) -> Int32 {
         switch args.first {
         case "scan":
-            return scan(json: args.contains("--json"))
+            return scan(json: args.contains("--json"), timings: args.contains("--timings"))
         case "clean":
             return clean(dryRun: args.contains("--dry-run"),
                          staleOnly: args.contains("--stale-only"))
@@ -56,10 +56,16 @@ enum CLI {
         }
     }
 
-    private static func scan(json: Bool) -> Int32 {
+    private static func scan(json: Bool, timings showTimings: Bool = false) -> Int32 {
         let scanner = DiskScanner(autoTriggers: false)
         if !json { FileHandle.standardError.write(Data("Scanning…\n".utf8)) }
-        let targets = scanner.collectAll()
+        let timings = ScanTimings()
+        let targets = scanner.collectAll(timings: timings)
+        // Tempo de cada etapa no stderr (não mistura com a saída/JSON).
+        if showTimings {
+            let lines = timings.slowest(Int.max).map { "\($0.ms)ms\t\($0.name)" }
+            FileHandle.standardError.write(Data((lines.joined(separator: "\n") + "\n").utf8))
+        }
         let (free, total) = scanner.diskSpace()
 
         if json {
@@ -513,7 +519,8 @@ enum CLI {
         \(AppInfo.name) \(AppInfo.version) — dev disk cleaner (CLI mode)
 
         USAGE
-          harbofly scan [--json]           list caches/artifacts with size and risk tier
+          harbofly scan [--json] [--timings]  list caches/artifacts with size and risk tier
+                                           (--timings: time per scan step on stderr)
           harbofly clean [--dry-run]       move all 🟢 safe items to the Trash
                         [--stale-only]     …only from projects idle for 90+ days
           harbofly dups [folders...]       find duplicate files by content (SHA-256
