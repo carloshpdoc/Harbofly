@@ -71,4 +71,33 @@ final class ScanTimingsTests: XCTestCase {
         timings.expect(-1)
         XCTAssertEqual(timings.progress.total, 4)
     }
+
+    func testTimedOutStepsAreNamedInOrder() {
+        let timings = ScanTimings()
+        timings.end("info", ms: 60_000, timedOut: true)
+        timings.end("library", ms: 900, timedOut: false)
+        timings.end("big_files", ms: 60_000, timedOut: true)
+        XCTAssertEqual(timings.timedOut, ["info", "big_files"])
+        XCTAssertEqual(timings.boundedTimeouts, 2)
+        timings.reset()
+        XCTAssertEqual(timings.timedOut, [])
+    }
+
+    // Bug (2026-12-11): no CLI as etapas com teto rodavam sem teto, e
+    // `harbofly scan` ficou 10+ min parado numa pasta do iCloud só na nuvem.
+    func testStuckBoundedStepIsAbandonedAndNamed() {
+        let scanner = DiskScanner(autoTriggers: false)
+        let timings = ScanTimings()
+        let item = CleanTarget(url: URL(fileURLWithPath: "/tmp/x"), label: "x", detailKey: \.devArtifact,
+                               tier: .safe, bytes: 1)
+        let jobs: [DiskScanner.ScanJob] = [
+            ("fast", { [item] }, false),
+            ("stuck", { Thread.sleep(forTimeInterval: 5); return [item] }, true),
+        ]
+        let t0 = Date()
+        let found = scanner.runScanJobs(jobs, timings: timings, boundedLimit: 0.5)
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 3, "não espera a etapa travada")
+        XCTAssertEqual(found.count, 1)
+        XCTAssertEqual(timings.timedOut, ["stuck"])
+    }
 }

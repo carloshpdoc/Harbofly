@@ -57,6 +57,8 @@ matches the installed version.
 1. **Scan** the machine-readable output: `harbofly scan --json`
 2. **Summarize** for the user: free vs total disk, total reclaimable (sum of
    🟢 + 🟡 `bytes`), and the biggest items. Flag any `unsavedWork` targets.
+   If the JSON has `skippedSteps`, say the list is incomplete: those steps hit
+   the 60 s limit (usually iCloud files that are not downloaded).
 3. **Preview**: `harbofly clean --dry-run` — show exactly what would go to the
    Trash (this only lists the 🟢 safe tier).
 4. **Confirm** with the user.

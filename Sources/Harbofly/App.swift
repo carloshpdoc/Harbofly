@@ -306,16 +306,17 @@ final class ScanTimings: @unchecked Sendable {   // todo estado passa pelo lock
     private var running: [String: Date] = [:]
     private var done: [(name: String, ms: Int)] = []
     private var timeouts = 0
+    private var timedOutNames: [String] = []
     private var expected = 0
 
-    func reset() { lock.lock(); running = [:]; done = []; timeouts = 0; expected = 0; lock.unlock() }
+    func reset() { lock.lock(); running = [:]; done = []; timeouts = 0; timedOutNames = []; expected = 0; lock.unlock() }
     /// Nº de scanners que o scan vai rodar (denominador do progresso).
     func expect(_ n: Int) { lock.lock(); expected = max(0, n); lock.unlock() }
     func begin(_ name: String, at date: Date = Date()) { lock.lock(); running[name] = date; lock.unlock() }
     func end(_ name: String, ms: Int, timedOut: Bool) {
         lock.lock()
         done.append((name, ms))
-        if timedOut { timeouts += 1 }
+        if timedOut { timeouts += 1; timedOutNames.append(name) }
         running[name] = nil
         lock.unlock()
     }
@@ -337,6 +338,8 @@ final class ScanTimings: @unchecked Sendable {   // todo estado passa pelo lock
         return (done.count, max(expected, done.count))
     }
     var boundedTimeouts: Int { lock.lock(); defer { lock.unlock() }; return timeouts }
+    /// Etapas abandonadas por estourar o teto, na ordem em que estouraram.
+    var timedOut: [String] { lock.lock(); defer { lock.unlock() }; return timedOutNames }
     func slowest(_ n: Int) -> [(name: String, ms: Int)] {
         lock.lock(); defer { lock.unlock() }
         return Self.slowest(done, n)
@@ -439,6 +442,12 @@ final class DiskScanner: ObservableObject {
     /// Teto por scanner de pasta suscetível a wedge (Containers/Application
     /// Support/pastas do usuário). Estourou = abandona aquele scanner e segue.
     private static let folderScanTimeout: TimeInterval = 8
+    /// Teto das mesmas etapas no CLI: mais folgado (sem UI esperando), mas
+    /// existe. Medido em 2026-12-11: sem teto, `harbofly scan` ficou parado
+    /// 10+ min em getattrlistbulk numa pasta do iCloud só na nuvem
+    /// (~/Documents/huggingface). Quem roda o CLI agendado (skill de agente)
+    /// ficaria preso pra sempre.
+    static let cliFolderScanTimeout: TimeInterval = 60
     /// Nº de limpezas passadas de uma categoria pra considerá-la "hábito" do
     /// usuário (habilita a nota personalizada no alerta de crescimento).
     private static let familiarThreshold = 2
@@ -906,10 +915,10 @@ final class DiskScanner: ObservableObject {
         // dataless (~/Library/Containers, ~/Library/Application Support, pastas do
         // usuário) rodam com teto de tempo: se o getattrlistbulk travar no kernel,
         // a thread é abandonada e o scan segue, em vez de wedgar a varredura toda.
-        // (O CLI roda direto, sem teto: o Terminal tem Full Disk Access e não trava.)
+        // (O CLI usa um teto maior, cliFolderScanTimeout, e avisa o que pulou.)
         // Ordem = ordem de início: primeiro os tiers LIMPÁVEIS que não tocam áreas
         // de nuvem; por último os suscetíveis a wedge (esses com teto).
-        let jobs: [(name: String, run: () -> [CleanTarget], bounded: Bool)] = [
+        let jobs: [ScanJob] = [
             ("development", scanDevelopment, false), ("derived_data", scanDerivedData, false),
             ("library", scanLibrary, false), ("docker", scanDocker, false),
             ("cache_home", scanCacheHome, false), ("stray_git", scanStrayGit, false),
@@ -922,10 +931,26 @@ final class DiskScanner: ObservableObject {
             ("orphaned_app_data", scanOrphanedAppData, true), ("info", scanInfo, true),
             ("app_support", scanAppSupport, true), ("big_files", scanBigFiles, true),
         ]
+        let limit = onBatch != nil ? Self.folderScanTimeout : Self.cliFolderScanTimeout
+        var found = runScanJobs(jobs, timings: timings, boundedLimit: limit, onBatch: onBatch)
+        // Dedupe por path: scanners podem se sobrepor (ex.: órfão curado vs
+        // generalizado no mesmo bundle-id). Mantém a primeira ocorrência.
+        var seen = Set<String>()
+        found = found.filter { seen.insert($0.url.path).inserted }
+        found.sort { $0.bytes > $1.bytes }
+        return found
+    }
+
+    typealias ScanJob = (name: String, run: () -> [CleanTarget], bounded: Bool)
+
+    /// Roda as etapas em paralelo (largura fixa) e devolve os resultados na
+    /// ordem das etapas, não na de término. Etapa `bounded` que passar de
+    /// `boundedLimit` é abandonada (resultado vazio) e registrada em `timings`.
+    func runScanJobs(_ jobs: [ScanJob], timings: ScanTimings, boundedLimit: TimeInterval,
+                     onBatch: (([CleanTarget]) -> Void)? = nil) -> [CleanTarget] {
         timings.expect(jobs.count)
         // Os scanners são independentes (I/O de disco; o único cache em comum,
-        // unsavedCache, tem lock) e rodam em paralelo com largura fixa. `results`
-        // guarda por índice pra o retorno não depender de quem termina antes.
+        // unsavedCache, tem lock). `results` guarda por índice.
         let results = ScanResults(count: jobs.count)
         let slots = DispatchSemaphore(value: Self.scanParallelism)
         let group = DispatchGroup()
@@ -938,8 +963,8 @@ final class DiskScanner: ObservableObject {
                 let t0 = Date()
                 var timedOut = false
                 let r: [CleanTarget]
-                if job.bounded, onBatch != nil {   // CLI (onBatch nil): sem teto
-                    if let v = self.bounded(Self.folderScanTimeout, job.run) { r = v } else { r = []; timedOut = true }
+                if job.bounded {
+                    if let v = self.bounded(boundedLimit, job.run) { r = v } else { r = []; timedOut = true }
                 } else {
                     r = job.run()
                 }
@@ -949,13 +974,7 @@ final class DiskScanner: ObservableObject {
             }
         }
         group.wait()
-        var found = results.all
-        // Dedupe por path: scanners podem se sobrepor (ex.: órfão curado vs
-        // generalizado no mesmo bundle-id). Mantém a primeira ocorrência.
-        var seen = Set<String>()
-        found = found.filter { seen.insert($0.url.path).inserted }
-        found.sort { $0.bytes > $1.bytes }
-        return found
+        return results.all
     }
 
     // MARK: private

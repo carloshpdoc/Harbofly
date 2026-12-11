@@ -56,11 +56,22 @@ enum CLI {
         }
     }
 
+    /// Avisa no stderr as etapas puladas por estourar o teto (pasta de nuvem
+    /// travada): o resultado sai, mas incompleto, e isso não pode ser calado.
+    private static func warnSkipped(_ timings: ScanTimings) {
+        let skipped = timings.timedOut
+        guard !skipped.isEmpty else { return }
+        let secs = Int(DiskScanner.cliFolderScanTimeout)
+        FileHandle.standardError.write(Data(("warning: skipped after \(secs)s (a folder did not respond, often iCloud " +
+            "files not downloaded): \(skipped.joined(separator: ", ")). Results are incomplete.\n").utf8))
+    }
+
     private static func scan(json: Bool, timings showTimings: Bool = false) -> Int32 {
         let scanner = DiskScanner(autoTriggers: false)
         if !json { FileHandle.standardError.write(Data("Scanning…\n".utf8)) }
         let timings = ScanTimings()
         let targets = scanner.collectAll(timings: timings)
+        warnSkipped(timings)
         // Tempo de cada etapa no stderr (não mistura com a saída/JSON).
         if showTimings {
             let lines = timings.slowest(Int.max).map { "\($0.ms)ms\t\($0.name)" }
@@ -84,7 +95,9 @@ enum CLI {
                 if let p = t.worktreePending { row["pending"] = p }
                 return row
             }
-            let payload: [String: Any] = ["freeBytes": free, "totalBytes": total, "targets": rows]
+            var payload: [String: Any] = ["freeBytes": free, "totalBytes": total, "targets": rows]
+            // Lista incompleta precisa ser visível pra quem lê o JSON (agente).
+            if !timings.timedOut.isEmpty { payload["skippedSteps"] = timings.timedOut }
             if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) {
                 print(String(data: data, encoding: .utf8) ?? "{}")
             }
@@ -107,7 +120,9 @@ enum CLI {
     private static func clean(dryRun: Bool, staleOnly: Bool) -> Int32 {
         let scanner = DiskScanner(autoTriggers: false)
         FileHandle.standardError.write(Data("Scanning…\n".utf8))
-        let targets = scanner.collectAll()
+        let timings = ScanTimings()
+        let targets = scanner.collectAll(timings: timings)
+        warnSkipped(timings)
         // Mesma semântica do "Selecionar seguros" do app: só tier 🟢.
         // Docker fica de fora (prune é irreversível — use o app ou o docker).
         // git gc também fica de fora (a ação é recompactar o repo, não Lixeira —

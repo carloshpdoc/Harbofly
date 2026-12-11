@@ -81,7 +81,8 @@ harbofly version
 
 `scan --json` → `{ freeBytes, totalBytes, targets: [{ label, path, tier:
 "safe"|"caution"|"info", bytes, staleDays?, unsavedWork?, docker?, gitgc?,
-worktree?, pending? }] }`
+worktree?, pending? }], skippedSteps? }` — `skippedSteps` lists scan steps
+that hit the 60 s limit (often iCloud files not downloaded): results are incomplete.
 
 `dups --json` → `{ reclaimableBytes, groups: [{ hash, size, reclaimable,
 keeper, duplicates: [paths] }] }`
