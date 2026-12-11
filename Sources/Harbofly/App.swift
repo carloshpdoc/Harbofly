@@ -297,7 +297,7 @@ private final class ResultBox<T> { var value: T?; init() {} }
 /// Tempo de cada scanner do scan corrente, pra saber onde um scan lento gasta.
 /// Os scanners rodam em paralelo e o watchdog/progresso lê da main, por isso o
 /// lock. Os nomes são fixos (ids dos scanners), nunca caminho.
-final class ScanTimings {
+final class ScanTimings: @unchecked Sendable {   // todo estado passa pelo lock
     private let lock = NSLock()
     private var running: [String: Date] = [:]
     private var done: [(name: String, ms: Int)] = []
@@ -343,6 +343,15 @@ final class ScanTimings {
             .sorted { $0.element.ms != $1.element.ms ? $0.element.ms > $1.element.ms : $0.offset < $1.offset }
             .prefix(max(0, n)).map(\.element))
     }
+}
+
+/// Resultado de cada scanner por índice, escrito pelos workers do collectAll.
+private final class ScanResults: @unchecked Sendable {   // todo estado passa pelo lock
+    private let lock = NSLock()
+    private var slots: [[CleanTarget]]
+    init(count: Int) { slots = Array(repeating: [], count: count) }
+    func set(_ i: Int, _ r: [CleanTarget]) { lock.lock(); slots[i] = r; lock.unlock() }
+    var all: [CleanTarget] { lock.lock(); defer { lock.unlock() }; return slots.flatMap { $0 } }
 }
 
 /// Roda `/usr/bin/git` e devolve o stdout (nil se o git faltar ou falhar).
@@ -431,7 +440,7 @@ final class DiskScanner: ObservableObject {
     private static let familiarThreshold = 2
     /// Incrementado a cada scan(); identifica o scan corrente pro watchdog e pro
     /// streaming não cruzarem resultados de varreduras diferentes.
-    private var scanGeneration = 0
+    private(set) var scanGeneration = 0
 
     /// Roda `work` numa thread separada e devolve nil se estourar `timeout`. Pro
     /// sizing de pastas que podem travar pra sempre no kernel (getattrlistbulk
@@ -655,6 +664,22 @@ final class DiskScanner: ObservableObject {
         }
     }
 
+    /// Descarta o resultado de um scan ainda rodando (ex.: o watchdog liberou a
+    /// UI e o usuário limpou). Sem isso a reconciliação atrasada repunha na lista
+    /// os itens recém-apagados, com o tamanho antigo. Devolve true se abandonou:
+    /// o delete() reescaneia no fim, pra lista não ficar parcial sem aviso.
+    /// Um auto-clean que esperava esse scan é cancelado (não migra pra outro
+    /// scan qualquer); o timer volta a tentar, porque autoCleanLastRun não mudou.
+    @discardableResult
+    func abandonInFlightScan() -> Bool {
+        guard scanning || scanProgress != nil else { return false }
+        scanGeneration &+= 1
+        scanning = false
+        scanProgress = nil
+        pendingAutoClean = false
+        return true
+    }
+
     /// Apaga os itens. `permanently == false` (default) move pra Lixeira
     /// (recuperável, mas o espaço só é liberado ao esvaziar a Lixeira);
     /// `true` remove de vez, liberando o espaço na hora.
@@ -663,6 +688,7 @@ final class DiskScanner: ObservableObject {
     func delete(_ items: [CleanTarget], permanently: Bool, source: CleanSource = .manual) {
         let deletable = items.filter { !$0.tier.isReadOnly }
         guard !deletable.isEmpty else { return }
+        let rescanAfter = abandonInFlightScan()
         deleting = true
         deletingDone = 0
         deletingTotal = deletable.count
@@ -803,8 +829,10 @@ final class DiskScanner: ObservableObject {
                 // Sem rescan completo: os itens já saíram da lista um a um, então
                 // só atualizamos o disponível real (statfs) — reflete na hora o que
                 // foi de fato liberado. Deleção permanente sobe o livre; Lixeira
-                // não (o espaço só volta ao esvaziar). Rescan manual pelo botão.
+                // não (o espaço só volta ao esvaziar). Rescan manual pelo botão,
+                // exceto se esta limpeza abandonou um scan em andamento.
                 self?.refreshDiskSpace()
+                if rescanAfter { self?.scan(trigger: "post_action") }
             }
         }
     }
@@ -872,8 +900,7 @@ final class DiskScanner: ObservableObject {
         // Os scanners são independentes (I/O de disco; o único cache em comum,
         // unsavedCache, tem lock) e rodam em paralelo com largura fixa. `results`
         // guarda por índice pra o retorno não depender de quem termina antes.
-        let resultsLock = NSLock()
-        var results = [[CleanTarget]](repeating: [], count: jobs.count)
+        let results = ScanResults(count: jobs.count)
         let slots = DispatchSemaphore(value: Self.scanParallelism)
         let group = DispatchGroup()
         for (i, job) in jobs.enumerated() {
@@ -892,11 +919,11 @@ final class DiskScanner: ObservableObject {
                 }
                 timings.end(job.name, ms: Int(Date().timeIntervalSince(t0) * 1000), timedOut: timedOut)
                 if let onBatch, !r.isEmpty { onBatch(r) }
-                resultsLock.lock(); results[i] = r; resultsLock.unlock()
+                results.set(i, r)
             }
         }
         group.wait()
-        var found = results.flatMap { $0 }
+        var found = results.all
         // Dedupe por path: scanners podem se sobrepor (ex.: órfão curado vs
         // generalizado no mesmo bundle-id). Mantém a primeira ocorrência.
         var seen = Set<String>()
@@ -962,6 +989,32 @@ final class DiskScanner: ObservableObject {
         "vendor", "_build", "deps", "bin", "obj",
     ]
 
+    /// Pasta com nome de artifact que conta como build regenerável. Uma pasta
+    /// com `.git` próprio (worktree ou repo aninhado chamado `build`, `dist`…)
+    /// nunca conta: é código do usuário e iria inteira pra Lixeira como "seguro",
+    /// sem passar pelo `git worktree remove` e com mudanças não commitadas dentro.
+    static func isBuildArtifact(_ url: URL, names: Set<String> = artifactNames) -> Bool {
+        let name = url.lastPathComponent
+        guard names.contains(name) else { return false }
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: url.appendingPathComponent(".git").path) else { return false }
+        let projectDir = url.deletingLastPathComponent()
+        func has(_ file: String) -> Bool {
+            fm.fileExists(atPath: projectDir.appendingPathComponent(file).path)
+        }
+        func hasExt(_ ext: String) -> Bool {
+            (try? fm.contentsOfDirectory(atPath: projectDir.path))?.contains { $0.hasSuffix("." + ext) } ?? false
+        }
+        switch name {
+        case "target": return has("Cargo.toml") || has("pom.xml") || has("build.sbt")  // Rust/Maven/SBT
+        case "dist": return has("package.json")                                          // JS
+        case "vendor": return has("go.mod") || has("composer.json")                      // Go/PHP
+        case "_build", "deps": return has("mix.exs")                                      // Elixir
+        case "bin", "obj": return hasExt("csproj") || hasExt("sln") || hasExt("fsproj") || hasExt("vbproj")  // .NET
+        default: return true
+        }
+    }
+
     private func scanDevelopment() -> [CleanTarget] {
         let dev = home.appendingPathComponent("Development")
         let names = Self.artifactNames
@@ -970,26 +1023,7 @@ final class DiskScanner: ObservableObject {
         // Nomes genéricos ('target', 'vendor', 'bin'…) só contam como artifact
         // regenerável se o projeto tiver o marcador do ecossistema, pra nunca
         // apagar pasta de dados do usuário. Nomes específicos passam direto.
-        func isBuildArtifact(_ url: URL) -> Bool {
-            let name = url.lastPathComponent
-            guard names.contains(name) else { return false }
-            let fm = FileManager.default
-            let projectDir = url.deletingLastPathComponent()
-            func has(_ file: String) -> Bool {
-                fm.fileExists(atPath: projectDir.appendingPathComponent(file).path)
-            }
-            func hasExt(_ ext: String) -> Bool {
-                (try? fm.contentsOfDirectory(atPath: projectDir.path))?.contains { $0.hasSuffix("." + ext) } ?? false
-            }
-            switch name {
-            case "target": return has("Cargo.toml") || has("pom.xml") || has("build.sbt")  // Rust/Maven/SBT
-            case "dist": return has("package.json")                                          // JS
-            case "vendor": return has("go.mod") || has("composer.json")                      // Go/PHP
-            case "_build", "deps": return has("mix.exs")                                      // Elixir
-            case "bin", "obj": return hasExt("csproj") || hasExt("sln") || hasExt("fsproj") || hasExt("vbproj")  // .NET
-            default: return true
-            }
-        }
+        func isBuildArtifact(_ url: URL) -> Bool { Self.isBuildArtifact(url, names: names) }
 
         // 1ª passada (barata): só desce a árvore e coleta os candidatos a
         // artifact — nenhum sizing aqui. O sizing (walk recursivo de cada
