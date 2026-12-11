@@ -52,6 +52,8 @@ func showSharePicker(_ items: [Any]) {
 /// quanto isso custaria em SSD da Apple — e um recap compartilhável.
 struct StatsView: View {
     @ObservedObject var account: AccountManager
+    /// Previsão de disco cheio (vem do scanner; nil = não mostrar).
+    var forecast: DiskForecast.Result? = nil
     /// Abre o resumo do ano (overlay da janela principal).
     var openYearRecap: (YearRecap) -> Void = { _ in }
     // Re-renderiza quando uma limpeza atualiza o total ou quando o idioma muda.
@@ -60,7 +62,9 @@ struct StatsView: View {
 
     var body: some View {
         let stats = CleanStats.compute()
-        return Group {
+        return VStack(spacing: 8) {
+            forecastRow
+            Group {
             if stats.totalBytes <= 0 {
                 VStack(spacing: 10) {
                     Image(systemName: "chart.bar.xaxis")
@@ -74,6 +78,26 @@ struct StatsView: View {
             } else {
                 content(stats)
             }
+            }
+        }
+    }
+
+    /// Uma linha com a previsão de disco cheio. Abaixo do limite quem fala é o
+    /// alerta de disco baixo, então nada aqui.
+    @ViewBuilder private var forecastRow: some View {
+        let text: String? = {
+            switch forecast {
+            case .filling(let days, let perWeek)?: return L10n.forecastFilling(days: days, perWeek: fmt(perWeek))
+            case .stable?: return L10n.forecastStable
+            case .collecting(let days)?: return L10n.forecastCollecting(days: days)
+            case .belowThreshold?, nil: return nil
+            }
+        }()
+        if let text {
+            Label(text, systemImage: "chart.line.downtrend.xyaxis")
+                .font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 4)
         }
     }
 

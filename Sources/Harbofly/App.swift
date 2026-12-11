@@ -468,6 +468,8 @@ final class DiskScanner: ObservableObject {
     /// Continua visível se o watchdog liberou a UI e uma etapa lenta ainda roda.
     @Published var scanProgress: (done: Int, total: Int)?
     @Published var freeBytes: Int64 = 0
+    /// Previsão de disco cheio (DiskForecast), só com amostras locais.
+    @Published var forecast: DiskForecast.Result = .collecting(daysLeft: Int(DiskForecast.minSpanDays))
     @Published var totalBytes: Int64 = 0
     @Published var lastScan: Date?
     @Published var lastFreedBytes: Int64 = 0
@@ -548,6 +550,23 @@ final class DiskScanner: ObservableObject {
         let (free, total) = diskSpace()
         freeBytes = free
         totalBytes = total
+        updateForecast()
+    }
+
+    /// Grava a amostra (máx 1 a cada 6 h), recalcula a previsão e avisa com
+    /// antecedência se o disco vai chegar ao limite do alerta em poucos dias.
+    private func updateForecast() {
+        guard totalBytes > 0 else { return }
+        DiskForecast.record(free: freeBytes, total: totalBytes)
+        forecast = DiskForecast.forecast(DiskForecast.samples(), threshold: notifyThreshold)
+        guard notifyEnabled, DiskForecast.shouldNotify(forecast) else { return }
+        guard case .filling(let days, let perWeek) = forecast else { return }
+        let content = UNMutableNotificationContent()
+        content.title = L10n.forecastNotifTitle
+        content.body = L10n.forecastNotifBody(days: days, perWeek: fmt(perWeek))
+        let req = UNNotificationRequest(identifier: DiskForecast.notificationID, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
+        Analytics.notification("disk_forecast", "sent")
     }
 
     /// Por que o scan rodou (analytics): open, timer, button, autoclean,
@@ -2858,7 +2877,7 @@ struct ContentView: View {
                 } else if pane == .processes {
                     DevProcessesView(manager: processes)
                 } else {
-                    StatsView(account: account, openYearRecap: { yearRecap = $0 })
+                    StatsView(account: account, forecast: scanner.forecast, openYearRecap: { yearRecap = $0 })
                 }
             }
             .padding(12)
@@ -3405,6 +3424,10 @@ struct ContentView: View {
             if let p = scanner.scanProgress, p.total > 0 {
                 Text(L10n.scanProgress(done: p.done, total: p.total))
                     .font(.caption2).foregroundStyle(.secondary)
+            }
+            if case .filling(let days, _) = scanner.forecast, days <= DiskForecast.headerDays {
+                Text(L10n.forecastHeader(days: days))
+                    .font(.caption2).foregroundStyle(days < DiskForecast.notifyDays ? .orange : .secondary)
             }
         }
     }
@@ -4447,7 +4470,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 MainWindowRequester.shared.pending = true
             }
         } else {
-            let kind = id == "harbofly.lowspace" ? "disk_low" : (id == "harbofly.autoclean" ? "autoclean" : "other")
+            let kind = id == "harbofly.lowspace" ? "disk_low"
+                : id == "harbofly.autoclean" ? "autoclean"
+                : id == DiskForecast.notificationID ? "disk_forecast" : "other"
             DispatchQueue.main.async { Analytics.notification(kind, "opened") }
         }
         completionHandler()

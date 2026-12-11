@@ -222,6 +222,43 @@ struct L {
     }
     var runtimesNoneToDelete: String { s("Nenhum runtime parado há 30+ dias. Os em uso não são tocados.", "No runtimes unused for 30+ days. Ones in use are left untouched.", es: "Ningún runtime sin usar por 30+ días. Los que están en uso no se tocan.", fr: "Aucun runtime inutilisé depuis 30+ jours. Ceux utilisés ne sont pas touchés.", de: "Keine seit 30+ Tagen ungenutzten Runtimes. Genutzte bleiben unberührt.", zh: "没有超过 30 天未使用的运行时。使用中的不会被触碰。", ko: "30일 이상 미사용된 런타임이 없습니다. 사용 중인 것은 건드리지 않습니다.") }
 
+    // MARK: previsão de disco cheio
+    func forecastFilling(days: Int, perWeek: String) -> String {
+        s("No ritmo das últimas semanas (\(perWeek) a menos por semana), o disco chega ao limite do alerta em ~\(days) dias.",
+          "At the pace of recent weeks (\(perWeek) less per week), the disk reaches the alert limit in ~\(days) days.",
+          es: "Al ritmo de las últimas semanas (\(perWeek) menos por semana), el disco llega al límite de la alerta en ~\(days) días.",
+          fr: "Au rythme des dernières semaines (\(perWeek) de moins par semaine), le disque atteint la limite d'alerte dans ~\(days) jours.",
+          de: "Im Tempo der letzten Wochen (\(perWeek) weniger pro Woche) erreicht die Festplatte die Warngrenze in ~\(days) Tagen.",
+          zh: "按最近几周的速度（每周减少 \(perWeek)），约 \(days) 天后磁盘将达到提醒阈值。",
+          ko: "최근 몇 주의 속도(주당 \(perWeek) 감소)라면 약 \(days)일 후 디스크가 알림 한도에 도달합니다.")
+    }
+    var forecastStable: String { s("Espaço livre estável nas últimas semanas: sem previsão de disco cheio.", "Free space has been steady in recent weeks: no disk-full forecast.", es: "Espacio libre estable en las últimas semanas: sin previsión de disco lleno.", fr: "Espace libre stable ces dernières semaines : pas de prévision de disque plein.", de: "Freier Speicher in den letzten Wochen stabil: keine Voll-Prognose.", zh: "最近几周可用空间稳定：没有磁盘将满的预测。", ko: "최근 몇 주간 여유 공간이 안정적입니다: 디스크 가득 참 예측 없음.") }
+    func forecastCollecting(days: Int) -> String {
+        s("Previsão de disco cheio: medindo o espaço livre, pronta em ~\(days) dias.",
+          "Disk-full forecast: measuring free space, ready in ~\(days) days.",
+          es: "Previsión de disco lleno: midiendo el espacio libre, lista en ~\(days) días.",
+          fr: "Prévision de disque plein : mesure de l'espace libre, prête dans ~\(days) jours.",
+          de: "Voll-Prognose: freier Speicher wird gemessen, fertig in ~\(days) Tagen.",
+          zh: "磁盘将满预测：正在测量可用空间，约 \(days) 天后可用。",
+          ko: "디스크 가득 참 예측: 여유 공간 측정 중, 약 \(days)일 후 준비됩니다.")
+    }
+    func forecastHeader(days: Int) -> String {
+        s("Neste ritmo, o disco chega ao limite em ~\(days) dias", "At this pace, the disk hits the limit in ~\(days) days",
+          es: "A este ritmo, el disco llega al límite en ~\(days) días", fr: "À ce rythme, le disque atteint la limite dans ~\(days) jours",
+          de: "In diesem Tempo erreicht die Festplatte die Grenze in ~\(days) Tagen", zh: "按此速度，约 \(days) 天后磁盘达到阈值",
+          ko: "이 속도라면 약 \(days)일 후 디스크가 한도에 도달합니다")
+    }
+    var forecastNotifTitle: String { s("\(AppInfo.name): disco enchendo", "\(AppInfo.name): disk filling up", es: "\(AppInfo.name): el disco se está llenando", fr: "\(AppInfo.name) : le disque se remplit", de: "\(AppInfo.name): Festplatte füllt sich", zh: "\(AppInfo.name)：磁盘正在变满", ko: "\(AppInfo.name): 디스크가 차고 있습니다") }
+    func forecastNotifBody(days: Int, perWeek: String) -> String {
+        s("Neste ritmo (\(perWeek) por semana), faltam ~\(days) dias pro alerta de disco cheio. Abra o \(AppInfo.name) pra ver o que está crescendo.",
+          "At this pace (\(perWeek) a week), ~\(days) days until the disk-full alert. Open \(AppInfo.name) to see what is growing.",
+          es: "A este ritmo (\(perWeek) por semana), faltan ~\(days) días para la alerta de disco lleno. Abre \(AppInfo.name) para ver qué está creciendo.",
+          fr: "À ce rythme (\(perWeek) par semaine), ~\(days) jours avant l'alerte de disque plein. Ouvrez \(AppInfo.name) pour voir ce qui grossit.",
+          de: "In diesem Tempo (\(perWeek) pro Woche) noch ~\(days) Tage bis zur Voll-Warnung. Öffne \(AppInfo.name), um zu sehen, was wächst.",
+          zh: "按此速度（每周 \(perWeek)），约 \(days) 天后会触发磁盘将满提醒。打开 \(AppInfo.name) 查看正在增长的内容。",
+          ko: "이 속도(주당 \(perWeek))라면 약 \(days)일 후 디스크 가득 참 알림이 옵니다. \(AppInfo.name)을(를) 열어 무엇이 커지는지 확인하세요.")
+    }
+
     // MARK: notificação de disco baixo
     var lowSpaceTitle: String { s("\(AppInfo.name): disco quase cheio", "\(AppInfo.name): disk almost full", es: "\(AppInfo.name): disco casi lleno", fr: "\(AppInfo.name) : disque presque plein", de: "\(AppInfo.name): Festplatte fast voll", zh: "\(AppInfo.name)：磁盘空间即将用完", ko: "\(AppInfo.name): 디스크가 거의 가득 참") }
     func lowSpaceBody(pct: Int, free: String) -> String {

@@ -104,7 +104,7 @@ extension Analytics {
         signal("permission", parameters: ["kind": "notifications", "state": value])
     }
 
-    /// Notificação enviada / aberta. `kind`: disk_low, autoclean, worktrees.
+    /// Notificação enviada / aberta. `kind`: disk_low, disk_forecast, autoclean, worktrees.
     static func notification(_ kind: String, _ action: String) {
         guard enabled, started else { return }
         signal("notification", parameters: ["kind": kind, "action": action])
