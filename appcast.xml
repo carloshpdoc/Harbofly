@@ -3,13 +3,13 @@
     <channel>
         <title>Harbofly</title>
         <item>
-            <title>1.18.0</title>
-            <pubDate>Wed, 09 Dec 2026 18:49:12 +0000</pubDate>
-            <sparkle:version>159</sparkle:version>
-            <sparkle:shortVersionString>1.18.0</sparkle:shortVersionString>
+            <title>1.18.1</title>
+            <pubDate>Fri, 11 Dec 2026 22:21:54 +0000</pubDate>
+            <sparkle:version>168</sparkle:version>
+            <sparkle:shortVersionString>1.18.1</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/carloshpdoc/Harbofly/releases/download/v1.18.0/Harbofly.dmg" length="6791702" type="application/octet-stream" sparkle:edSignature="fv8g1LoY+IzF1R1Fb5tswUuQUTu6Hit5rV1pjXgvi5Pge5o/CghNNlruWE8SNEiwCrZRVwA2RsJZ9jbzg5dmCg=="/>
+            <enclosure url="https://github.com/carloshpdoc/Harbofly/releases/download/v1.18.1/Harbofly.dmg" length="6855781" type="application/octet-stream" sparkle:edSignature="o6JlEgJnN+d/iECUfuMQTCiI4bLpwSY8hziPjd0bqyWyGYw2EEX7C0egQ/3qc+OFPC/SaU8msce8HoaqsdkGCg=="/>
         </item>
     </channel>
 </rss>
