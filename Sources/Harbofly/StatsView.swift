@@ -54,6 +54,7 @@ struct StatsView: View {
     @ObservedObject var account: AccountManager
     /// Previsão de disco cheio (vem do scanner; nil = não mostrar).
     var forecast: DiskForecast.Result? = nil
+    @ObservedObject private var hibernation = HibernationManager.shared
     /// Abre o resumo do ano (overlay da janela principal).
     var openYearRecap: (YearRecap) -> Void = { _ in }
     // Re-renderiza quando uma limpeza atualiza o total ou quando o idioma muda.
@@ -64,6 +65,7 @@ struct StatsView: View {
         let stats = CleanStats.compute()
         return VStack(spacing: 8) {
             forecastRow
+            hibernatedSection
             Group {
             if stats.totalBytes <= 0 {
                 VStack(spacing: 10) {
@@ -79,6 +81,40 @@ struct StatsView: View {
                 content(stats)
             }
             }
+        }
+    }
+
+    /// Artefatos hibernados (zip guardado pelo app), com Restaurar. Some quando vazio.
+    @ViewBuilder private var hibernatedSection: some View {
+        if !hibernation.records.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(L10n.hibernatedTitle, systemImage: "archivebox").font(.caption.bold())
+                ForEach(hibernation.records) { r in
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(r.name).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                            Text(L10n.hibernatedSizes(original: fmt(r.originalBytes), archive: fmt(r.archiveBytes)))
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if hibernation.busyPath == r.originalPath {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Button(L10n.restoreAction) { hibernation.restore(r) }
+                                .controlSize(.small)
+                                .disabled(hibernation.busyPath != nil)
+                        }
+                    }
+                    .help(r.originalPath)
+                }
+                if let err = hibernation.lastError {
+                    Text(err).font(.caption2).foregroundStyle(.red)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.04))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
     }
 

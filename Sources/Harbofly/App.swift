@@ -709,7 +709,10 @@ final class DiskScanner: ObservableObject {
     /// Itens read-only (tier informativo) são ignorados por segurança.
     /// `source` vai pro histórico (CleanLog) e pro analytics de worktrees.
     func delete(_ items: [CleanTarget], permanently: Bool, source: CleanSource = .manual) {
-        let deletable = items.filter { !$0.tier.isReadOnly }
+        // A pasta que está sendo hibernada agora não entra: o zip ainda não foi
+        // conferido, e limpar no meio deixaria a hibernação sem original.
+        let hibernating = HibernationManager.shared.busyPath
+        let deletable = items.filter { !$0.tier.isReadOnly && $0.url.path != hibernating }
         guard !deletable.isEmpty else { return }
         let rescanAfter = abandonInFlightScan()
         deleting = true
@@ -2717,6 +2720,7 @@ struct ContentView: View {
     @ObservedObject var startup: StartupManager
     @ObservedObject var processes: DevProcessesManager
     @ObservedObject var account: AccountManager
+    @ObservedObject private var hibernation = HibernationManager.shared
     @Environment(\.openWindow) private var openWindow
     @State private var pane: Pane = .cleaner
     @State private var selection = Set<UUID>()
@@ -3425,6 +3429,12 @@ struct ContentView: View {
                 Text(L10n.scanProgress(done: p.done, total: p.total))
                     .font(.caption2).foregroundStyle(.secondary)
             }
+            if hibernation.busyPath != nil {
+                Label(L10n.hibernating, systemImage: "archivebox")
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else if let err = hibernation.lastError {
+                Text(err).font(.caption2).foregroundStyle(.red)
+            }
             if case .filling(let days, _) = scanner.forecast, days <= DiskForecast.headerDays {
                 Text(L10n.forecastHeader(days: days))
                     .font(.caption2).foregroundStyle(days < DiskForecast.notifyDays ? .orange : .secondary)
@@ -3864,6 +3874,16 @@ struct ContentView: View {
                 NSWorkspace.shared.activateFileViewerSelecting([t.url])
             } label: {
                 Label(L10n.revealInFinder, systemImage: "magnifyingglass")
+            }
+            if Hibernation.eligible(t, devRoot: HibernationManager.devRoot) {
+                Button {
+                    selection.remove(t.id)
+                    hibernation.hibernate(t, scanner: scanner)
+                } label: {
+                    Label(L10n.hibernateAction, systemImage: "archivebox")
+                }
+                .disabled(hibernation.busyPath != nil || scanner.deleting)
+                .help(L10n.hibernateHelp)
             }
         }
         .help(t.url.path)   // caminho completo no hover da linha inteira (o path corta na largura)

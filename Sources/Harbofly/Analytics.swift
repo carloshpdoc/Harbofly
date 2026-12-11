@@ -534,6 +534,13 @@ enum Analytics {
         }
     }
 
+    /// Hibernação de artefatos: hibernated | restored | failed | restore_failed.
+    /// `bytes` = espaço liberado (original − zip) ou restaurado. Nunca o caminho.
+    static func hibernation(_ action: String, bytes: Int64) {
+        guard enabled else { return }
+        signal("hibernation", parameters: ["action": action], floatValue: gb(max(0, bytes)))
+    }
+
     /// Funil de decisão: categorias que o user SELECIONOU ao abrir o diálogo
     /// (cruzado com delete_confirmed dá o abandono por categoria).
     static func deleteSelected(byCategory: [String: Int64]) {
