@@ -295,31 +295,49 @@ struct SimRuntime: Identifiable {
 private final class ResultBox<T> { var value: T?; init() {} }
 
 /// Tempo de cada scanner do scan corrente, pra saber onde um scan lento gasta.
-/// Escrito pela thread do scan e lido pelo watchdog na main, por isso o lock.
-/// Os nomes são fixos (ids dos scanners), nunca caminho.
+/// Os scanners rodam em paralelo e o watchdog/progresso lê da main, por isso o
+/// lock. Os nomes são fixos (ids dos scanners), nunca caminho.
 final class ScanTimings {
     private let lock = NSLock()
-    private var current = ""
+    private var running: [String: Date] = [:]
     private var done: [(name: String, ms: Int)] = []
     private var timeouts = 0
+    private var expected = 0
 
-    func reset() { lock.lock(); current = ""; done = []; timeouts = 0; lock.unlock() }
-    func begin(_ name: String) { lock.lock(); current = name; lock.unlock() }
+    func reset() { lock.lock(); running = [:]; done = []; timeouts = 0; expected = 0; lock.unlock() }
+    /// Nº de scanners que o scan vai rodar (denominador do progresso).
+    func expect(_ n: Int) { lock.lock(); expected = max(0, n); lock.unlock() }
+    func begin(_ name: String, at date: Date = Date()) { lock.lock(); running[name] = date; lock.unlock() }
     func end(_ name: String, ms: Int, timedOut: Bool) {
         lock.lock()
         done.append((name, ms))
         if timedOut { timeouts += 1 }
-        current = ""
+        running[name] = nil
         lock.unlock()
     }
-    /// Scanner rodando agora ("" entre um e outro ou depois do último).
-    var stage: String { lock.lock(); defer { lock.unlock() }; return current }
+    /// Scanner rodando há mais tempo agora ("" se nenhum está rodando).
+    var stage: String {
+        lock.lock(); defer { lock.unlock() }
+        return running.min { $0.value != $1.value ? $0.value < $1.value : $0.key < $1.key }?.key ?? ""
+    }
+    /// Um scanner rodando há mais de `seconds` (o mais antigo), ou nil. É o sinal
+    /// de enumerador travado: lento-mas-andando não dispara.
+    func stalled(after seconds: TimeInterval, now: Date = Date()) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return running.filter { now.timeIntervalSince($0.value) > seconds }
+            .min { $0.value != $1.value ? $0.value < $1.value : $0.key < $1.key }?.key
+    }
+    /// Etapas concluídas e o total esperado, pro progresso na UI.
+    var progress: (done: Int, total: Int) {
+        lock.lock(); defer { lock.unlock() }
+        return (done.count, max(expected, done.count))
+    }
     var boundedTimeouts: Int { lock.lock(); defer { lock.unlock() }; return timeouts }
     func slowest(_ n: Int) -> [(name: String, ms: Int)] {
         lock.lock(); defer { lock.unlock() }
         return Self.slowest(done, n)
     }
-    /// Os `n` mais lentos, do maior pro menor (empate: ordem de execução).
+    /// Os `n` mais lentos, do maior pro menor (empate: ordem de término).
     static func slowest(_ timings: [(name: String, ms: Int)], _ n: Int) -> [(name: String, ms: Int)] {
         Array(timings.enumerated()
             .sorted { $0.element.ms != $1.element.ms ? $0.element.ms > $1.element.ms : $0.offset < $1.offset }
@@ -395,10 +413,16 @@ private func gitCountObjects(_ repo: URL) -> (loose: Int64, pack: Int64, garbage
 }
 
 final class DiskScanner: ObservableObject {
-    /// Teto do watchdog do scan: se a varredura não terminar nesse tempo (um
-    /// enumerador travado no kernel), finaliza com o parcial e libera a UI.
+    /// Watchdog do scan: se UMA etapa passar desse tempo rodando (enumerador
+    /// travado no kernel), finaliza com o parcial e libera a UI. Mede a etapa, não
+    /// o total: scan lento mas andando (disco frio, home grande) não é cortado.
     /// É backstop — o teto por-scanner (folderScanTimeout) já contém o caso comum.
-    private static let scanWatchdogSeconds: TimeInterval = 45
+    private static let scanStageStallSeconds: TimeInterval = 60
+    /// Intervalo do watchdog e da atualização do progresso na UI.
+    private static let scanPollSeconds: TimeInterval = 1
+    /// Quantos scanners rodam ao mesmo tempo. São I/O de disco: paralelo corta o
+    /// tempo total pra perto da etapa mais lenta sem saturar o SSD.
+    static let scanParallelism = 6
     /// Teto por scanner de pasta suscetível a wedge (Containers/Application
     /// Support/pastas do usuário). Estourou = abandona aquele scanner e segue.
     private static let folderScanTimeout: TimeInterval = 8
@@ -427,6 +451,9 @@ final class DiskScanner: ObservableObject {
 
     @Published var targets: [CleanTarget] = []
     @Published var scanning = false
+    /// Etapas concluídas/total do scan em andamento; nil quando não há scan.
+    /// Continua visível se o watchdog liberou a UI e uma etapa lenta ainda roda.
+    @Published var scanProgress: (done: Int, total: Int)?
     @Published var freeBytes: Int64 = 0
     @Published var totalBytes: Int64 = 0
     @Published var lastScan: Date?
@@ -514,6 +541,22 @@ final class DiskScanner: ObservableObject {
     /// reminder, post_action. Só o scan de fundo é rarefeito no envio.
     private var currentScanTrigger = "other"
 
+    /// Tick do watchdog/progresso: roda até o scan `gen` terminar (scanProgress
+    /// vira nil) ou outro começar.
+    private func watchScan(gen: Int, timings: ScanTimings) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.scanPollSeconds) { [weak self] in
+            guard let self = self, self.scanGeneration == gen, self.scanProgress != nil else { return }
+            let p = timings.progress
+            if p.total > 0 { self.scanProgress = p }
+            if self.scanning, let stuck = timings.stalled(after: Self.scanStageStallSeconds) {
+                Analytics.failure("scan", reason: "watchdog", count: self.targets.count, stage: stuck)
+                self.scanning = false
+                self.lastScan = Date()
+            }
+            self.watchScan(gen: gen, timings: timings)
+        }
+    }
+
     func scan(trigger: String = "post_action") {
         // Não escanear no meio de uma limpeza: o rescan final do delete() reconcilia.
         guard !scanning, !deleting else { return }
@@ -528,18 +571,14 @@ final class DiskScanner: ObservableObject {
         // Zera a lista já: o streaming abaixo repopula progressivamente. Sem isso,
         // o resultado do scan anterior fica visível misturado com os itens novos.
         targets = []
+        scanProgress = (0, 0)
         // Watchdog: um único enumerador do sistema pode travar pra sempre no
         // kernel (getattrlistbulk preso num file-provider órfão / iCloud dataless
         // / mount de rede morto). Sem isso o spinner rodava infinito ("escaneando
-        // sem parar"). Se estourar o teto, finaliza com o que já apareceu no
-        // streaming e libera a UI. gen evita que um watchdog velho mate um scan novo.
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.scanWatchdogSeconds) { [weak self] in
-            guard let self = self, self.scanning, self.scanGeneration == gen else { return }
-            Analytics.failure("scan", reason: "watchdog", count: self.targets.count,
-                              stage: timings.stage)
-            self.scanning = false
-            self.lastScan = Date()
-        }
+        // sem parar"). Se uma etapa passar do teto, finaliza com o que já apareceu
+        // no streaming e libera a UI. gen evita que um watchdog velho mate um scan
+        // novo. O mesmo tick publica o progresso.
+        watchScan(gen: gen, timings: timings)
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
             let (free, total) = self.diskSpace()
@@ -577,6 +616,7 @@ final class DiskScanner: ObservableObject {
                 // Se só o watchdog disparou (scanning já false, mesmo gen), ainda
                 // reconcilia pro resultado completo — o scan terminou, só demorou.
                 guard self.scanGeneration == gen else { return }
+                self.scanProgress = nil
                 self.freeBytes = free
                 self.totalBytes = total
                 var merged = found
@@ -807,42 +847,56 @@ final class DiskScanner: ObservableObject {
     /// primeiro) pra o usuário ver logo os grandes recuperáveis.
     func collectAll(timings: ScanTimings = ScanTimings(),
                     onBatch: (([CleanTarget]) -> Void)? = nil) -> [CleanTarget] {
-        unsavedCache.removeAll()
-        var found: [CleanTarget] = []
-        func run(_ name: String, _ f: () -> [CleanTarget], timedOut: (() -> Bool)? = nil) {
-            timings.begin(name)
-            let t0 = Date()
-            let r = f()
-            timings.end(name, ms: Int(Date().timeIntervalSince(t0) * 1000), timedOut: timedOut?() ?? false)
-            if let onBatch, !r.isEmpty { onBatch(r) }
-            found += r
-        }
+        unsavedCacheLock.lock(); unsavedCache.removeAll(); unsavedCacheLock.unlock()
         // Scanners que varrem áreas suscetíveis a file-provider órfão / iCloud
         // dataless (~/Library/Containers, ~/Library/Application Support, pastas do
         // usuário) rodam com teto de tempo: se o getattrlistbulk travar no kernel,
         // a thread é abandonada e o scan segue, em vez de wedgar a varredura toda.
         // (O CLI roda direto, sem teto: o Terminal tem Full Disk Access e não trava.)
-        func runBounded(_ name: String, _ f: @escaping () -> [CleanTarget]) {
-            guard onBatch != nil else { return run(name, f) }   // CLI: sem teto
-            var hitTimeout = false
-            run(name, {
-                guard let r = self.bounded(Self.folderScanTimeout, f) else { hitTimeout = true; return [] }
-                return r
-            }, timedOut: { hitTimeout })
+        // Ordem = ordem de início: primeiro os tiers LIMPÁVEIS que não tocam áreas
+        // de nuvem; por último os suscetíveis a wedge (esses com teto).
+        let jobs: [(name: String, run: () -> [CleanTarget], bounded: Bool)] = [
+            ("development", scanDevelopment, false), ("derived_data", scanDerivedData, false),
+            ("library", scanLibrary, false), ("docker", scanDocker, false),
+            ("cache_home", scanCacheHome, false), ("stray_git", scanStrayGit, false),
+            ("updater_caches", scanAppUpdaterCaches, false), ("agent_versions", scanAgentVersions, false),
+            ("runtime_versions", scanRuntimeVersions, false),
+            ("device_support", scanDeviceSupportVersions, false),
+            ("orphaned_leftovers", scanOrphanedLeftovers, false), ("git_bloat", scanGitBloat, false),
+            ("worktrees", scanWorktrees, false), ("trash", scanTrash, false),
+            ("vm_disks", scanVMDisks, false), ("unrecognized_caches", scanUnrecognizedCaches, false),
+            ("orphaned_app_data", scanOrphanedAppData, true), ("info", scanInfo, true),
+            ("app_support", scanAppSupport, true), ("big_files", scanBigFiles, true),
+        ]
+        timings.expect(jobs.count)
+        // Os scanners são independentes (I/O de disco; o único cache em comum,
+        // unsavedCache, tem lock) e rodam em paralelo com largura fixa. `results`
+        // guarda por índice pra o retorno não depender de quem termina antes.
+        let resultsLock = NSLock()
+        var results = [[CleanTarget]](repeating: [], count: jobs.count)
+        let slots = DispatchSemaphore(value: Self.scanParallelism)
+        let group = DispatchGroup()
+        for (i, job) in jobs.enumerated() {
+            slots.wait()
+            group.enter()
+            DispatchQueue.global(qos: .utility).async {
+                defer { slots.signal(); group.leave() }
+                timings.begin(job.name)
+                let t0 = Date()
+                var timedOut = false
+                let r: [CleanTarget]
+                if job.bounded, onBatch != nil {   // CLI (onBatch nil): sem teto
+                    if let v = self.bounded(Self.folderScanTimeout, job.run) { r = v } else { r = []; timedOut = true }
+                } else {
+                    r = job.run()
+                }
+                timings.end(job.name, ms: Int(Date().timeIntervalSince(t0) * 1000), timedOut: timedOut)
+                if let onBatch, !r.isEmpty { onBatch(r) }
+                resultsLock.lock(); results[i] = r; resultsLock.unlock()
+            }
         }
-        // Ordem: primeiro os scanners de tiers LIMPÁVEIS que não tocam áreas de
-        // nuvem; por último os que varrem Containers/Application Support/pastas do
-        // usuário (suscetíveis a wedge) — e esses com teto de tempo.
-        run("development", scanDevelopment); run("derived_data", scanDerivedData)
-        run("library", scanLibrary); run("docker", scanDocker); run("cache_home", scanCacheHome)
-        run("stray_git", scanStrayGit); run("updater_caches", scanAppUpdaterCaches)
-        run("agent_versions", scanAgentVersions); run("runtime_versions", scanRuntimeVersions)
-        run("device_support", scanDeviceSupportVersions); run("orphaned_leftovers", scanOrphanedLeftovers)
-        run("git_bloat", scanGitBloat); run("worktrees", scanWorktrees)
-        run("trash", scanTrash); run("vm_disks", scanVMDisks)
-        run("unrecognized_caches", scanUnrecognizedCaches)
-        runBounded("orphaned_app_data", scanOrphanedAppData); runBounded("info", scanInfo)
-        runBounded("app_support", scanAppSupport); runBounded("big_files", scanBigFiles)
+        group.wait()
+        var found = results.flatMap { $0 }
         // Dedupe por path: scanners podem se sobrepor (ex.: órfão curado vs
         // generalizado no mesmo bundle-id). Mantém a primeira ocorrência.
         var seen = Set<String>()
@@ -3259,7 +3313,9 @@ struct ContentView: View {
                 Image(systemName: "internaldrive")
                 Text(AppInfo.name).font(.headline)
                 Spacer()
-                if scanner.scanning || scanner.deleting { ProgressView().controlSize(.small) }
+                if scanner.scanning || scanner.deleting || scanner.scanProgress != nil {
+                    ProgressView().controlSize(.small)
+                }
                 Button { openMainWindow() } label: {
                     Image(systemName: "macwindow")
                 }
@@ -3275,6 +3331,12 @@ struct ContentView: View {
                 Text(L10n.reclaimable(fmt(reclaimable)))
                     .font(.caption).bold()
                     .foregroundStyle(reclaimable > 0 ? .green : .secondary)
+            }
+            // Enquanto o scan roda (inclusive depois que o watchdog liberou a UI),
+            // diz que a lista ainda pode mudar, em vez de parecer concluída.
+            if let p = scanner.scanProgress, p.total > 0 {
+                Text(L10n.scanProgress(done: p.done, total: p.total))
+                    .font(.caption2).foregroundStyle(.secondary)
             }
         }
     }

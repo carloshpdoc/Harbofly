@@ -271,6 +271,12 @@ struct L {
 
     // MARK: lista
     var scanning: String { s("Escaneando…", "Scanning…", es: "Escaneando…", fr: "Analyse…", de: "Scanne…", zh: "扫描中…", ko: "스캔 중…") }
+    func scanProgress(done: Int, total: Int) -> String {
+        s("Verificando… \(done) de \(total) etapas", "Checking… \(done) of \(total) steps",
+          es: "Verificando… \(done) de \(total) pasos", fr: "Vérification… \(done) sur \(total) étapes",
+          de: "Prüfe… \(done) von \(total) Schritten", zh: "检查中…已完成 \(done)/\(total) 步",
+          ko: "확인 중… \(total)단계 중 \(done)단계 완료")
+    }
     func cleaningProgress(done: Int, total: Int) -> String {
         s("Limpando… \(done)/\(total)", "Cleaning… \(done)/\(total)",
           es: "Limpiando… \(done)/\(total)", fr: "Nettoyage… \(done)/\(total)",
