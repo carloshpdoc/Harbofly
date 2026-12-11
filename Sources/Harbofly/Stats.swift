@@ -133,6 +133,10 @@ enum SizeLog {
         // 1.18: updaters de apps, versões antigas de agentes de IA, Xcode/Claude
         "AppUpdater", "ClaudeCode", "CursorAgent", "Codex",
         "vm_bundles", "AppInstallationBinaryDeltas", "Toolchains-disabled",
+        // 1.18.1: caches que saíram de "não reconhecido" (só os >= 500 MB eram listados)
+        "Mozilla.sccache", "ccache", "vscode-cpptools", "dotslash", "puccinialin", "copilot",
+        "claude-cli-nodejs", "pypoetry", "Firefox", "BraveSoftware", "com.brave.Browser", "Arc",
+        "company.thebrowser.Browser", "net.imput.helium", "com.spotify.client",
     ]
     /// Mesma ideia pra categorias de nome dinâmico (uma por app ou runtime).
     static let versionedPrefixes: [String] = ["appsupport:", "runtime:"]

@@ -84,6 +84,10 @@ enum Prefs {
     /// Snapshots do tamanho da paisagem por categoria (ver SizeLog): base pra
     /// detecção de crescimento ("X apareceu / cresceu +Y desde…").
     static let sizeHistory = "sizeHistory"
+    /// Amostras de espaço livre (DiskForecast): [[ts, livre, total]], mais novas primeiro.
+    static let freeSpaceHistory = "freeSpaceHistory"
+    /// Última notificação da previsão de disco cheio (epoch).
+    static let forecastNotifiedAt = "forecastNotifiedAt"
     /// Timestamps dos scans (ver ScanLog): "quando você usa" no resumo do ano.
     static let scanHistory = "scanHistory"
     /// Ano do resumo cujo convite já foi aberto ou dispensado (mostra 1x por ano).
@@ -1284,7 +1288,38 @@ final class DiskScanner: ObservableObject {
             // Outros
             ("Library/Caches/ms-playwright", "ms-playwright", .caution, \.playwrightCache),
             ("Library/Caches/Google", "Google", .caution, \.googleCache),
+            // 1.18.1: os mais comuns entre os caches não reconhecidos que chegaram
+            // no analytics (cache_unrecognized_item, dez/2026). Ferramentas de dev
+            // que regeneram sozinhas = seguro.
+            ("Library/Caches/Mozilla.sccache", "sccache", .safe, \.compilerCache),
+            ("Library/Caches/ccache", "ccache", .safe, \.compilerCache),
+            ("Library/Caches/vscode-cpptools", "VS Code C/C++ (IntelliSense)", .safe, \.editorCache),
+            ("Library/Caches/dotslash", "DotSlash", .safe, \.pkgCache),
+            ("Library/Caches/puccinialin", "Rust (maturin/puccinialin)", .safe, \.pkgCache),
+            // Só uma máquina conferida (pkg/<versão>): cuidado até ter mais certeza.
+            ("Library/Caches/copilot", "GitHub Copilot CLI", .caution, \.pkgCache),
+            ("Library/Caches/claude-cli-nodejs", "Claude Code (logs de MCP)", .safe, \.appLogs),
+            // Poetry guarda os virtualenvs dos projetos aqui: recriar custa um install.
+            ("Library/Caches/pypoetry", "Poetry", .caution, \.poetryCache),
+            // Navegadores e Spotify: regeneram, mas apagar com o app aberto pode
+            // corromper o cache em uso. Cuidado, nunca pré-selecionado.
+            ("Library/Caches/Firefox", "Firefox", .caution, \.browserCache),
+            ("Library/Caches/BraveSoftware", "Brave", .caution, \.browserCache),
+            ("Library/Caches/com.brave.Browser", "Brave (WebKit)", .caution, \.browserCache),
+            ("Library/Caches/Arc", "Arc", .caution, \.browserCache),
+            ("Library/Caches/company.thebrowser.Browser", "Arc (WebKit)", .caution, \.browserCache),
+            ("Library/Caches/net.imput.helium", "Helium", .caution, \.browserCache),
+            ("Library/Caches/com.spotify.client", "Spotify", .caution, \.spotifyCache),
         ]
+
+    /// Pastas de ~/Library/Caches que a tabela acima já reconhece (fonte única:
+    /// o relatório de caches não reconhecidos não pode divergir dela).
+    static let recognizedCacheNames: Set<String> = Set(librarySpecs.compactMap { spec in
+        let prefix = "Library/Caches/"
+        guard spec.0.hasPrefix(prefix) else { return nil }
+        let rest = String(spec.0.dropFirst(prefix.count))
+        return rest.contains("/") ? nil : rest
+    })
 
     /// Caches em ~/.cache (padrão XDG): uv, codex, puppeteer e afins vivem aqui,
     /// não em ~/Library/Caches — por isso o scanLibrary os perdia. Tudo em
@@ -2045,8 +2080,7 @@ final class DiskScanner: ObservableObject {
         guard let items = try? FileManager.default.contentsOfDirectory(
             at: caches, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
         ) else { return [] }
-        let known: Set<String> = ["org.swift.swiftpm", "CocoaPods", "Homebrew", "Yarn", "pnpm",
-                                   "pip", "uv", "go-build", "JetBrains", "ms-playwright", "Google"]
+        let known = Self.recognizedCacheNames
         var out: [(url: URL, bytes: Int64)] = []
         for item in items {
             let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
