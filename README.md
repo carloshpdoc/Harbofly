@@ -97,6 +97,7 @@ install per agent.
 - **Hibernate idle projects**: the build folder (e.g. `node_modules`) of a project untouched for 90+ days can be compressed into a .zip the app keeps, and the original goes to the Trash only after the zip is verified (same file count and a CRC check of every entry). Restore from History brings it back exactly, never over a folder that came back in the meantime.
 - **Disk-full forecast**: from free-space samples kept only on your Mac, History shows how many days until the disk reaches the alert limit at the current pace; the header and an early notification warn when it gets close.
 - **Faster scans**: the scan steps run in parallel (40 s to 11 s on the maintainer's Mac), the header shows how many steps are left, and a slow scan is no longer cut off as "done" while it is still working.
+- **Leftovers in temporary folders**: builds, test output and old sessions left in `/tmp` and your `$TMPDIR` idle for a day or more are listed with what they are and how long they have been idle. Nothing a program still has open, nothing with a socket or a git repo inside; they always go to the Trash and are re-checked right before.
 - **7 languages**: Português, English, Español, Français, Deutsch, 中文, 한국어 — switching instantly.
 - **In-app feedback**: a bug or idea goes straight to the maintainer, no account needed.
 - **Disk bar** at the top, colored by pressure: green → orange (<20%) → **red (<10%)**.

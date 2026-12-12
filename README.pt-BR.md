@@ -89,6 +89,7 @@ Instalou pelo DMG? Rode `/Applications/Harbofly.app/Contents/MacOS/Harbofly scan
 - **Hibernar projetos parados**: a pasta de build (ex.: `node_modules`) de um projeto parado há 90+ dias pode virar um .zip guardado pelo app, e o original só vai pra Lixeira depois do zip conferido (mesma contagem de arquivos e CRC de cada entrada). Restaurar no Histórico devolve tudo igual, nunca por cima de uma pasta que voltou nesse meio-tempo.
 - **Previsão de disco cheio**: com medidas de espaço livre guardadas só no seu Mac, o Histórico mostra em quantos dias o disco chega ao limite do alerta no ritmo atual; o cabeçalho e uma notificação antecipada avisam quando estiver perto.
 - **Scan mais rápido**: as etapas do scan rodam em paralelo (de 40 s para 11 s no Mac do mantenedor), o cabeçalho mostra quantas faltam, e um scan lento não é mais dado como concluído enquanto ainda trabalha.
+- **Sobras nas pastas temporárias**: builds, saídas de teste e sessões antigas deixadas no `/tmp` e no seu `$TMPDIR`, paradas há um dia ou mais, aparecem com o que são e há quanto tempo estão paradas. Nada que um programa ainda tenha aberto, nada com socket ou repositório git dentro; vão sempre para a Lixeira e são conferidas de novo na hora.
 - **7 idiomas**: Português, English, Español, Français, Deutsch, 中文, 한국어 — com troca instantânea.
 - **Feedback in-app**: bug ou ideia vai direto pro mantenedor, sem precisar de conta.
 - **Barra de disco** no topo com cor por pressão: verde → laranja (<20%) → **vermelho (<10%)**.
