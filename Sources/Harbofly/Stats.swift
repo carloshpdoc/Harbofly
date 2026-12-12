@@ -137,6 +137,8 @@ enum SizeLog {
         "Mozilla.sccache", "ccache", "vscode-cpptools", "dotslash", "puccinialin", "copilot",
         "claude-cli-nodejs", "pypoetry", "Firefox", "BraveSoftware", "com.brave.Browser", "Arc",
         "company.thebrowser.Browser", "net.imput.helium", "com.spotify.client",
+        // 1.18.2: sobras em pastas temporárias
+        "TempClaude", "TempXcode", "TempTests", "TempRuntime", "TempLog", "TempOther",
     ]
     /// Mesma ideia pra categorias de nome dinâmico (uma por app ou runtime).
     static let versionedPrefixes: [String] = ["appsupport:", "runtime:"]

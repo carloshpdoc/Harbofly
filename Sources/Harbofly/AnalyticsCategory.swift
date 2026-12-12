@@ -15,6 +15,7 @@ enum AnalyticsCategory {
         "vm_bundles", "AppInstallationBinaryDeltas", "Toolchains-disabled", "simulators", "simRuntimes",
         "duplicates", "duplicates_clone", "uninstall", "crossvolume", "XCTestDevices", "CoreSimulator",
         "iOS DeviceSupport", "DeviceSupport", "Trash", "snapshots", "purgeable",
+        "TempClaude", "TempXcode", "TempTests", "TempRuntime", "TempLog", "TempOther",
     ]
 
     /// Ferramentas públicas que usam ~/.cache (padrão XDG). Curada à mão: nome

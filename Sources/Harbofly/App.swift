@@ -244,6 +244,9 @@ struct CleanTarget: Identifiable {
     /// Categoria fixa pra histórico/telemetria quando o nome da pasta não serve
     /// (ex.: versões "2.1.325" do Claude Code viram "ClaudeCode").
     var categoryOverride: String? = nil
+    /// Sobra em pasta temporária (`TempFiles`): na hora de apagar, confere de
+    /// novo que continua parada.
+    var isTemp = false
 }
 
 func fmt(_ bytes: Int64) -> String {
@@ -740,11 +743,15 @@ final class DiskScanner: ObservableObject {
             // Analytics de worktrees: resultado por motivo genérico (nunca o texto do git).
             var wtOK = 0, wtLocked = 0, wtDirty = 0, wtOther = 0, wtPruned = 0
             var wtFreed: Int64 = 0
+            // Arquivos abertos agora, medidos uma vez pro lote (só se há temporário).
+            var tempTrashed = false   // temporário sempre vai pra Lixeira, mesmo no modo permanente
+            let openNow: [String]? = deletable.contains { $0.isTemp } ? TempFiles.openPaths() : nil
             for item in deletable {
                 var ok = false
                 var gone = false      // path já não existe: benigno, não é falha
                 var itemFreed = item.bytes   // gitGC sobrescreve com o liberado medido
                 var refusal: String? = nil   // motivo que o git deu ao recusar (worktree)
+                var rowNote: String? = nil   // motivo da recusa, já em texto, pra mostrar na linha
                 if item.isDocker {
                     // Docker não vai pra Lixeira: sempre prune (irreversível),
                     // independente do toggle permanente/Lixeira.
@@ -797,6 +804,12 @@ final class DiskScanner: ObservableObject {
                         else if r.contains("modified") || r.contains("untracked") { wtDirty += 1 }
                         else { wtOther += 1 }
                     }
+                } else if item.isTemp && !FileManager.default.fileExists(atPath: item.url.path) {
+                    gone = true
+                } else if item.isTemp && !TempFiles.stillIdle(item.url, open: openNow) {
+                    // Voltou a ser usada (ou há arquivo aberto) entre o scan e o clique: não mexe.
+                    rowNote = L10n.tempBusy
+                    if firstReason == nil { firstReason = "busy"; firstFailedCategory = item.category }
                 } else if item.category == "AppUpdater",
                           item.url.lastPathComponent.hasSuffix(AppUpdaterCache.shipItSuffix),
                           AppUpdaterCache.shipItRunning() {
@@ -805,7 +818,9 @@ final class DiskScanner: ObservableObject {
                     if firstReason == nil { firstReason = "busy"; firstFailedCategory = item.category }
                 } else {
                     do {
-                        if permanently {
+                        // Temporário vai sempre pra Lixeira: o critério "parado" é
+                        // heurístico, então o erro tem de continuar recuperável.
+                        if permanently && !item.isTemp {
                             try FileManager.default.removeItem(at: item.url)
                         } else {
                             try FileManager.default.trashItem(at: item.url, resultingItemURL: nil)
@@ -823,6 +838,7 @@ final class DiskScanner: ObservableObject {
                     }
                 }
                 if ok {
+                    if item.isTemp { tempTrashed = true }
                     freed += itemFreed
                     count += 1
                     byCategory[item.category, default: 0] += itemFreed
@@ -833,9 +849,13 @@ final class DiskScanner: ObservableObject {
                 // (ou se já tinha sumido), sem esperar o rescan completo do final.
                 let drop = ok || gone
                 let why = refusal
+                let note = rowNote
                 DispatchQueue.main.async {
                     self?.deletingDone += 1
                     if drop { self?.targets.removeAll { $0.id == item.id } }
+                    if let note, let i = self?.targets.firstIndex(where: { $0.id == item.id }) {
+                        self?.targets[i].detailOverride = note
+                    }
                     // Recusa do git: a linha fica, com o motivo no lugar da descrição.
                     if let why, let i = self?.targets.firstIndex(where: { $0.id == item.id }) {
                         var first = why.split(whereSeparator: \.isNewline).first.map(String.init) ?? why
@@ -848,13 +868,14 @@ final class DiskScanner: ObservableObject {
             let undoFinal = undo
             let wt = (wtOK, wtLocked, wtDirty, wtOther, wtPruned, wtFreed)
             let failed = anyFailed, failReason = firstReason, failCategory = firstFailedCategory
+            let wentToTrash = !permanently || tempTrashed
             DispatchQueue.main.async {
                 CleanLog.record(bytes: freedFinal, count: countFinal, byCategory: categories, source: source)
                 if !undoFinal.isEmpty { self?.worktreeUndo = undoFinal }
                 Analytics.worktreesRemoved(source: source.rawValue, ok: wt.0, refusedLocked: wt.1, refusedDirty: wt.2,
                                            refusedOther: wt.3, pruned: wt.4, freedBytes: wt.5)
                 self?.lastFreedBytes = freedFinal
-                self?.lastDeletePermanent = permanently
+                self?.lastDeletePermanent = !wentToTrash
                 self?.justCleaned = true
                 self?.deleting = false
                 Analytics.deleteConfirmed(mode: permanently ? "permanent" : "trash",
@@ -927,6 +948,7 @@ final class DiskScanner: ObservableObject {
             ("device_support", scanDeviceSupportVersions, false),
             ("orphaned_leftovers", scanOrphanedLeftovers, false), ("git_bloat", scanGitBloat, false),
             ("worktrees", scanWorktrees, false), ("trash", scanTrash, false),
+            ("temp_files", scanTempFiles, false),
             ("vm_disks", scanVMDisks, false), ("unrecognized_caches", scanUnrecognizedCaches, false),
             ("orphaned_app_data", scanOrphanedAppData, true), ("info", scanInfo, true),
             ("app_support", scanAppSupport, true), ("big_files", scanBigFiles, true),
@@ -1366,6 +1388,17 @@ final class DiskScanner: ObservableObject {
     /// não em ~/Library/Caches — por isso o scanLibrary os perdia. Tudo em
     /// ~/.cache é, por definição, regenerável (tier seguro). Pula os que já têm
     /// scanner próprio com tier caution (modelos de IA) pra não duplicar/rebaixar.
+    /// Sobras paradas há 1 dia ou mais em `/private/tmp` e no `$TMPDIR`
+    /// (regras em `TempFiles`). Tier cuidado: um programa ainda pode precisar.
+    private func scanTempFiles() -> [CleanTarget] {
+        TempFiles.scan(minBytes: minBytes).map { n in
+            let kind = TempFiles.kind(of: n.url)
+            return CleanTarget(url: n.url, label: TempFiles.label(for: n.url), detailKey: kind.detailKey,
+                               tier: .caution, bytes: n.bytes, lastModified: n.newest,
+                               categoryOverride: kind.category, isTemp: true)
+        }
+    }
+
     private func scanCacheHome() -> [CleanTarget] {
         let cache = home.appendingPathComponent(".cache")
         guard let items = try? FileManager.default.contentsOfDirectory(
