@@ -228,10 +228,11 @@ final class TempFilesTests: XCTestCase {
         let idle = t0.addingTimeInterval(-TempFiles.safeIdle)
         let almost = t0.addingTimeInterval(-TempFiles.safeIdle + 60)
         try file("dd/info.plist"); try file("dd/Build/x")
+        try file("dd/Logs/x"); try file("dd/SDKStatCaches.noindex/x"); try file("dd/.DS_Store")
         try file("maestro_xctestrunner_1/x"); try file("pytest-of-ana/x")
-        try file("5F3A/driver.xctestrun")
-        try file("node-compile-cache/x"); try file("v8-compile-cache-501/x")
-        for rel in ["dd", "maestro_xctestrunner_1", "pytest-of-ana", "5F3A", "node-compile-cache", "v8-compile-cache-501"] {
+        try file("node-compile-cache/x"); try file("v8-compile-cache-501/x"); try file("TemporaryDirectory.ab12/x")
+        for rel in ["dd", "maestro_xctestrunner_1", "pytest-of-ana", "node-compile-cache", "v8-compile-cache-501",
+                    "TemporaryDirectory.ab12"] {
             let u = root.appendingPathComponent(rel)
             let k = TempFiles.kind(of: u)
             XCTAssertEqual(TempFiles.tier(u, kind: k, newest: idle, now: t0), .safe, rel)
@@ -242,9 +243,13 @@ final class TempFilesTests: XCTestCase {
         try file("Checkout.xcresult/Info.plist"); try file("ResultBundle_1/x"); try file("XCTestRun/x")
         try file("uv-map-export/a.png"); try file("tsx-501/x"); try file("yarn--1794-0.3/x")
         try file("uv-unwrap.png"); try file("XCTest-crash.zip")
+        try file("5F3A/driver.xctestrun")                              // UUID: não diz de quem é
+        // `-derivedDataPath` dentro de uma pasta com código: a pasta inteira não é build.
+        try file("mixed/info.plist"); try file("mixed/Build/x"); try file("mixed/Sources/main.swift")
+        try file("mixed2/info.plist"); try file("mixed2/ModuleCache.noindex/x"); try file("mixed2/notas.md")
         let yearAgo = t0.addingTimeInterval(-365 * 86_400)
         for rel in ["Checkout.xcresult", "ResultBundle_1", "XCTestRun", "uv-map-export", "tsx-501",
-                    "yarn--1794-0.3", "uv-unwrap.png", "XCTest-crash.zip"] {
+                    "yarn--1794-0.3", "uv-unwrap.png", "XCTest-crash.zip", "5F3A", "mixed", "mixed2"] {
             let u = root.appendingPathComponent(rel)
             XCTAssertEqual(TempFiles.tier(u, kind: TempFiles.kind(of: u), newest: yearAgo, now: t0), .caution, rel)
         }

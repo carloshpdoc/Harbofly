@@ -288,6 +288,14 @@ enum TempFiles {
     /// Resultado de teste é registro de uma rodada (falhas, vídeo, screenshots):
     /// rodar de novo gera outro, não o mesmo.
     static let testRecordPrefixes = ["ResultBundle_", "XCTest", "xctest"]
+    /// O que o Xcode cria na raiz de uma pasta de DerivedData. Medido em
+    /// 2026-12-15 (um `-derivedDataPath` no /tmp e 5 pastas de projeto do
+    /// DerivedData padrão). Qualquer outra coisa na raiz = não é só build.
+    static let derivedDataRootNames: Set<String> = [
+        "info.plist", "Build", "Logs", "Index.noindex", "SourcePackages", "CompilationCache.noindex",
+        "ModuleCache.noindex", "SDKExplicitPrecompiledModules", "SDKStatCaches.noindex", "TestResults",
+        ".DS_Store",
+    ]
 
     /// Só pasta, só de ferramenta conhecida. Fica em cuidado: resultado de
     /// teste, prefixo genérico que pode casar com arquivo do usuário (`uv-`,
@@ -298,10 +306,15 @@ enum TempFiles {
         let name = url.lastPathComponent
         switch kind {
         case .xcodeBuild:
-            return true
+            if name == "swift-generated-sources" || xcodePrefixes.contains(where: name.hasPrefix) { return true }
+            // `-derivedDataPath` apontado para uma pasta com código junto: só a
+            // pasta que tem apenas o que o Xcode cria é segura.
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return false }
+            return names.allSatisfy(derivedDataRootNames.contains)
         case .testOutput:
+            // Pasta de UUID com `.xctestrun` dentro fica em cuidado: o nome não diz de quem é.
             if name.hasSuffix(".xcresult") || testRecordPrefixes.contains(where: name.hasPrefix) { return false }
-            return safeTestPrefixes.contains(where: name.hasPrefix) || hasChild(url, suffix: ".xctestrun")
+            return safeTestPrefixes.contains(where: name.hasPrefix)
         case .runtimeCache:
             return runtimeCacheNames.contains(name) || safeRuntimePrefixes.contains(where: name.hasPrefix)
         case .claudeSession, .log, .other:
