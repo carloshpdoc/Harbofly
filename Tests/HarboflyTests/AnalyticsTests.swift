@@ -36,9 +36,8 @@ final class AnalyticsTests: XCTestCase {
     }
 
     func testDailyOnce() throws {
-        let suite = "harbofly-analytics-tests-\(UUID().uuidString)"
-        let d = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { d.removePersistentDomain(forName: suite) }
+        let d = TestDefaults.make("analytics.daily")
+        defer { TestDefaults.clear(d, "analytics.daily") }
         let t0 = Date(timeIntervalSince1970: 1_796_119_200)
         XCTAssertTrue(Analytics.dailyOnce("k", defaults: d, now: t0))
         XCTAssertFalse(Analytics.dailyOnce("k", defaults: d, now: t0.addingTimeInterval(3600)))
@@ -48,14 +47,10 @@ final class AnalyticsTests: XCTestCase {
 }
 
 final class AnalyticsProductTests: XCTestCase {
-    private var suite: String!
     private var d: UserDefaults!
 
-    override func setUpWithError() throws {
-        suite = "harbofly-hb-tests-\(UUID().uuidString)"
-        d = try XCTUnwrap(UserDefaults(suiteName: suite))
-    }
-    override func tearDownWithError() throws { d.removePersistentDomain(forName: suite) }
+    override func setUpWithError() throws { d = TestDefaults.make("analytics.product") }
+    override func tearDownWithError() throws { TestDefaults.clear(d, "analytics.product") }
 
     func testHeartbeatAtMostOnceBackgroundThenOnceHuman() {
         let t = Date(timeIntervalSince1970: 1_796_119_200)

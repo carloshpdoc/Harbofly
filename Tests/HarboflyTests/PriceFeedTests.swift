@@ -34,9 +34,8 @@ final class PriceFeedTests: XCTestCase {
     }
 
     func testCachedFallsBackWhenStoredDataIsInvalid() throws {
-        let suite = "harbofly-price-tests-\(UUID().uuidString)"
-        let d = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { d.removePersistentDomain(forName: suite) }
+        let d = TestDefaults.make("pricefeed")
+        defer { TestDefaults.clear(d, "pricefeed") }
         XCTAssertNil(PriceFeed.cached(defaults: d))
         d.set(Data("lixo".utf8), forKey: Prefs.ssdPriceFeed)
         XCTAssertNil(PriceFeed.cached(defaults: d))

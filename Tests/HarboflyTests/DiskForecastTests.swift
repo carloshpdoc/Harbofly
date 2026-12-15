@@ -61,7 +61,8 @@ final class DiskForecastTests: XCTestCase {
     }
 
     func testRecordKeepsOneSampleEverySixHoursAndRejectsBadInput() {
-        let d = UserDefaults(suiteName: "forecast-\(UUID().uuidString)")!
+        let d = TestDefaults.make("forecast")
+        defer { TestDefaults.clear(d, "forecast") }
         DiskForecast.record(free: 10, total: 100, now: 1_000, defaults: d)
         DiskForecast.record(free: 9, total: 100, now: 1_000 + 3_600, defaults: d)        // < 6 h: ignora
         DiskForecast.record(free: 8, total: 100, now: 1_000 + 21_600, defaults: d)
@@ -71,7 +72,8 @@ final class DiskForecastTests: XCTestCase {
     }
 
     func testNotifiesOnlyUnderTwoWeeksAndAtMostWeekly() {
-        let d = UserDefaults(suiteName: "forecast-\(UUID().uuidString)")!
+        let d = TestDefaults.make("forecast")
+        defer { TestDefaults.clear(d, "forecast") }
         let soon = DiskForecast.Result.filling(days: 10, bytesPerWeek: gb)
         XCTAssertFalse(DiskForecast.shouldNotify(.filling(days: 30, bytesPerWeek: gb), now: now, defaults: d))
         XCTAssertFalse(DiskForecast.shouldNotify(.stable, now: now, defaults: d))

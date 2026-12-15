@@ -2,17 +2,11 @@ import XCTest
 @testable import Harbofly
 
 final class CleanLogTests: XCTestCase {
-    private var suite: String!
     private var d: UserDefaults!
 
-    override func setUpWithError() throws {
-        suite = "harbofly-tests-\(UUID().uuidString)"
-        d = try XCTUnwrap(UserDefaults(suiteName: suite))
-    }
+    override func setUpWithError() throws { d = TestDefaults.make("cleanlog") }
 
-    override func tearDownWithError() throws {
-        d.removePersistentDomain(forName: suite)
-    }
+    override func tearDownWithError() throws { TestDefaults.clear(d, "cleanlog") }
 
     func testRecordStoresIdSourceAndTopCategories() {
         let cats: [String: Int64] = ["a": 1, "b": 6, "c": 5, "d": 4, "e": 3, "f": 2]

@@ -33,7 +33,8 @@ final class SeenItemsTests: XCTestCase {
     }
 
     func testRoundTrip() throws {
-        let d = try XCTUnwrap(UserDefaults(suiteName: "seen-\(UUID().uuidString)"))
+        let d = TestDefaults.make("seen")
+        defer { TestDefaults.clear(d, "seen") }
         XCTAssertNil(SeenItems.load(d))
         SeenItems.save(["/b", "/a"], d)
         XCTAssertEqual(SeenItems.load(d), ["/a", "/b"])
