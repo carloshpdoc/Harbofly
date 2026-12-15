@@ -18,12 +18,19 @@ import Foundation
 ///   pelo git, que recusa se houver mudança).
 /// - Nunca entra item de outro usuário, de serviço do sistema (`com.apple.*`),
 ///   link simbólico ou ponto de montagem.
-/// - Tier cuidado: o auto-clean e o "limpar tudo seguro" não pegam.
+/// - Tier cuidado, com uma exceção: sobra que se refaz sozinha (build do Xcode,
+///   saída de testes, cache de runtime) parada há `safeIdle` vira segura e entra
+///   no auto-clean e no "limpar tudo seguro". Sessão do Claude Code, log e o que
+///   não se reconhece ficam sempre em cuidado.
+/// - Na hora de apagar (app e CLI), `refusal` confere de novo: se voltou a ser
+///   usado ou tem arquivo aberto, não mexe. E vai sempre para a Lixeira.
 /// - Pasta grande mas ativa (ex.: `claude-501`, que tem a sessão aberta agora)
 ///   não some da lista: desce até `maxDepth` níveis e lista as subpastas paradas.
 enum TempFiles {
     /// Parado há pelo menos 1 dia.
     static let minIdle: TimeInterval = 86_400
+    /// Parado há pelo menos 3 dias: sobra que se refaz sozinha vira segura.
+    static let safeIdle: TimeInterval = 3 * 86_400
     /// Níveis abaixo da entrada de topo a examinar quando ela está ativa
     /// (`claude-501/<projeto>/<sessão>` precisa de 2).
     static let maxDepth = 2
@@ -157,14 +164,21 @@ enum TempFiles {
     /// dados em `app/pgdata/`, parados há dias com o banco vivo).
     /// Exceção: a pasta de sessões do Claude Code, onde cada subpasta é uma
     /// sessão independente e o que está ativo é a sessão dele.
+    /// Nunca desce PARA DENTRO de um repo (o próprio nó é o `.git`, ou tem um
+    /// filho direto que é): o conteúdo dele, inclusive `.git/objects`, é do repo.
     static func select(_ n: Node, now: Date, minIdle: TimeInterval = minIdle, minBytes: Int64,
                        openPaths: [String] = []) -> [Node] {
         if n.block == nil, !n.stoppedEarly, n.bytes >= minBytes, let d = n.newest, now.timeIntervalSince(d) >= minIdle,
            !isOpen(n.url.path, in: openPaths) {
             return [n]
         }
-        guard n.block == .git || isSessionContainer(n.url) else { return [] }
+        guard !isRepo(n), n.block == .git || isSessionContainer(n.url) else { return [] }
         return n.children.flatMap { select($0, now: now, minIdle: minIdle, minBytes: minBytes, openPaths: openPaths) }
+    }
+
+    /// O nó é um repositório (worktree, clone ou bare) ou a pasta de VCS dele.
+    static func isRepo(_ n: Node) -> Bool {
+        isVCS(n.url.lastPathComponent) || n.children.contains { isVCS($0.url.lastPathComponent) }
     }
 
     /// `claude-<uid>` ou uma pasta de projeto dentro dela (não a sessão em si).
@@ -236,7 +250,7 @@ enum TempFiles {
     /// Confere de novo na hora de apagar: entre o scan e o clique, um processo
     /// pode ter voltado a usar a pasta.
     /// `open` = `openPaths()` medido uma vez para o lote; nil = não medido.
-    static func stillIdle(_ url: URL, now: Date = Date(), open: [String]?) -> Bool {
+    static func stillIdle(_ url: URL, now: Date = Date(), idle: TimeInterval = minIdle, open: [String]?) -> Bool {
         guard let open, !isOpen(url.path, in: open) else { return false }
         // Volume da pasta-mãe: se o item virou ponto de montagem depois do scan,
         // o st_dev dele difere e o measure bloqueia.
@@ -244,7 +258,55 @@ enum TempFiles {
         guard lstat(url.deletingLastPathComponent().path, &st) == 0 else { return false }
         let n = measure(url, depth: 0, device: st.st_dev)
         guard n.block == nil, let d = n.newest else { return false }
-        return now.timeIntervalSince(d) >= minIdle
+        return now.timeIntervalSince(d) >= idle
+    }
+
+    /// Por que não apagar um temporário agora (app e CLI usam a mesma regra).
+    enum Refusal { case gone, busy }
+
+    /// Rechecagem na hora de apagar. nil = pode ir para a Lixeira.
+    /// `gone`: já não existe (benigno). `busy`: voltou a ser usado ou tem
+    /// arquivo aberto desde o scan (ou não deu para medir).
+    /// Item seguro tem de continuar parado há `safeIdle`, não só `minIdle`: a
+    /// lista pode ter dias, e um reuso no meio tira o item da regra.
+    static func refusal(_ url: URL, tier: Tier, now: Date = Date(), open: [String]?) -> Refusal? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return .gone }
+        let idle = tier == .safe ? safeIdle : minIdle
+        return stillIdle(url, now: now, idle: idle, open: open) ? nil : .busy
+    }
+
+    /// Tier de uma sobra: segura só se ela se refaz sozinha e está parada há
+    /// `safeIdle`. Sem data medida, cuidado.
+    static func tier(_ url: URL, kind: Kind, newest: Date?, now: Date = Date()) -> Tier {
+        guard regenerable(url, kind: kind), let d = newest, now.timeIntervalSince(d) >= safeIdle else { return .caution }
+        return .safe
+    }
+
+    /// Nomes que a própria ferramenta cria e refaz sozinha na próxima execução.
+    static let safeTestPrefixes = ["maestro_xctestrunner", "pytest-of-"]
+    static let safeRuntimePrefixes = ["v8-compile-cache", "playwright-transform-cache"]
+    /// Resultado de teste é registro de uma rodada (falhas, vídeo, screenshots):
+    /// rodar de novo gera outro, não o mesmo.
+    static let testRecordPrefixes = ["ResultBundle_", "XCTest", "xctest"]
+
+    /// Só pasta, só de ferramenta conhecida. Fica em cuidado: resultado de
+    /// teste, prefixo genérico que pode casar com arquivo do usuário (`uv-`,
+    /// `tsx-`, `yarn--`, `.bun-`), sessão do Claude Code, log e o desconhecido.
+    static func regenerable(_ url: URL, kind: Kind) -> Bool {
+        var st = stat()
+        guard lstat(url.path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else { return false }
+        let name = url.lastPathComponent
+        switch kind {
+        case .xcodeBuild:
+            return true
+        case .testOutput:
+            if name.hasSuffix(".xcresult") || testRecordPrefixes.contains(where: name.hasPrefix) { return false }
+            return safeTestPrefixes.contains(where: name.hasPrefix) || hasChild(url, suffix: ".xctestrun")
+        case .runtimeCache:
+            return runtimeCacheNames.contains(name) || safeRuntimePrefixes.contains(where: name.hasPrefix)
+        case .claudeSession, .log, .other:
+            return false
+        }
     }
 
     // MARK: - O que é
@@ -313,10 +375,13 @@ enum TempFiles {
 
     /// Pasta de build do Xcode (`-derivedDataPath`): `info.plist` + `Build`,
     /// `ModuleCache.noindex` ou `Index.noindex` na raiz.
+    /// Compara o nome exato da listagem: o APFS não diferencia maiúsculas, então
+    /// `fileExists` casaria `Info.plist` + `build/` de um projeto Xcode comum.
     static func isXcodeBuild(_ url: URL) -> Bool {
-        let fm = FileManager.default
-        func has(_ n: String) -> Bool { fm.fileExists(atPath: url.appendingPathComponent(n).path) }
-        return has("info.plist") && (has("Build") || has("ModuleCache.noindex") || has("Index.noindex"))
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return false }
+        let has = Set(names)
+        return has.contains("info.plist")
+            && (has.contains("Build") || has.contains("ModuleCache.noindex") || has.contains("Index.noindex"))
     }
 
     /// Nome da linha. Sessões do Claude Code têm nome de UUID: mostra o projeto

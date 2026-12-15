@@ -29,6 +29,11 @@ matches the installed version.
   build) and **always moves items to the Trash** — recoverable until emptied.
   The 🟡 caution and 🔵 info tiers are never touched by the CLI; those need the
   app UI.
+- Safe also covers known tool leftovers in `/tmp` and `$TMPDIR` idle for 3+ days
+  (Xcode `-derivedDataPath` builds, Maestro runners, pytest temp roots, Node/V8
+  compile caches). Each is re-checked right before the Trash and printed as
+  `SKIPPED` if it was used again or has an open file. Test results (`.xcresult`)
+  and Claude Code sessions stay 🟡 caution.
 - **Docker space is intentionally skipped** by the CLI (prune is irreversible).
 - `dups --permanent` is the one destructive path — it bypasses the Trash.
   Treat it as delete-forever and require explicit confirmation.

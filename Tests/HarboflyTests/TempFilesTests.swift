@@ -209,6 +209,72 @@ final class TempFilesTests: XCTestCase {
         XCTAssertEqual(TempFiles.label(for: root.appendingPathComponent("dd")), "dd")
     }
 
+    /// Bug (1.18.2): o `select` descia em qualquer nó bloqueado por git, inclusive
+    /// no próprio repositório, e oferecia `Sources` ou `.git/objects` de dentro dele.
+    /// Só pode descer em pasta que CONTÉM um repo mais abaixo.
+    func testRepoContentsAreNeverOffered() throws {
+        try file("R/.git/objects/pack/p.pack"); try file("R/.git/HEAD"); try file("R/Sources/a.swift")
+        XCTAssertTrue(TempFiles.select(node("R", depth: TempFiles.maxDepth), now: now, minBytes: 1).isEmpty,
+                      names(TempFiles.select(node("R", depth: TempFiles.maxDepth), now: now, minBytes: 1)).description)
+        try file("W/.git"); try file("W/Sources/a.swift")   // worktree: .git é arquivo
+        XCTAssertTrue(TempFiles.select(node("W", depth: TempFiles.maxDepth), now: now, minBytes: 1).isEmpty)
+        try file("P/repo/.git/HEAD"); try file("P/repo/Sources/a.swift"); try file("P/other/a.bin")
+        XCTAssertEqual(names(TempFiles.select(node("P", depth: TempFiles.maxDepth), now: now, minBytes: 1)), ["other"])
+    }
+
+    /// Só pasta de ferramenta conhecida vira segura, e só depois de `safeIdle`.
+    func testTierSafeOnlyForKnownRegenerableFolders() throws {
+        let t0 = Date()
+        let idle = t0.addingTimeInterval(-TempFiles.safeIdle)
+        let almost = t0.addingTimeInterval(-TempFiles.safeIdle + 60)
+        try file("dd/info.plist"); try file("dd/Build/x")
+        try file("maestro_xctestrunner_1/x"); try file("pytest-of-ana/x")
+        try file("5F3A/driver.xctestrun")
+        try file("node-compile-cache/x"); try file("v8-compile-cache-501/x")
+        for rel in ["dd", "maestro_xctestrunner_1", "pytest-of-ana", "5F3A", "node-compile-cache", "v8-compile-cache-501"] {
+            let u = root.appendingPathComponent(rel)
+            let k = TempFiles.kind(of: u)
+            XCTAssertEqual(TempFiles.tier(u, kind: k, newest: idle, now: t0), .safe, rel)
+            XCTAssertEqual(TempFiles.tier(u, kind: k, newest: almost, now: t0), .caution, rel)
+            XCTAssertEqual(TempFiles.tier(u, kind: k, newest: nil, now: t0), .caution, rel)
+        }
+        // Registro de uma rodada de testes, prefixo genérico, arquivo solto: cuidado.
+        try file("Checkout.xcresult/Info.plist"); try file("ResultBundle_1/x"); try file("XCTestRun/x")
+        try file("uv-map-export/a.png"); try file("tsx-501/x"); try file("yarn--1794-0.3/x")
+        try file("uv-unwrap.png"); try file("XCTest-crash.zip")
+        let yearAgo = t0.addingTimeInterval(-365 * 86_400)
+        for rel in ["Checkout.xcresult", "ResultBundle_1", "XCTestRun", "uv-map-export", "tsx-501",
+                    "yarn--1794-0.3", "uv-unwrap.png", "XCTest-crash.zip"] {
+            let u = root.appendingPathComponent(rel)
+            XCTAssertEqual(TempFiles.tier(u, kind: TempFiles.kind(of: u), newest: yearAgo, now: t0), .caution, rel)
+        }
+        let sess = URL(fileURLWithPath: "/private/tmp/claude-501/p/s")
+        XCTAssertEqual(TempFiles.tier(sess, kind: .claudeSession, newest: yearAgo, now: t0), .caution)
+        XCTAssertGreaterThan(TempFiles.safeIdle, TempFiles.minIdle)
+    }
+
+    /// Projeto Xcode comum (`Info.plist` + `build/`) não é pasta de build: o APFS
+    /// não diferencia maiúsculas e `fileExists` confundia os dois.
+    func testXcodeProjectIsNotXcodeBuild() throws {
+        try file("Foo/Info.plist"); try file("Foo/build/x"); try file("Foo/main.swift")
+        XCTAssertEqual(TempFiles.kind(of: root.appendingPathComponent("Foo")), .other)
+    }
+
+    /// Rechecagem na hora de apagar, a mesma no app e no CLI.
+    func testRefusalAtDeleteTime() throws {
+        let f = try file("r/a.bin")
+        let d = root.appendingPathComponent("r")
+        XCTAssertNil(TempFiles.refusal(d, tier: .caution, now: now, open: []))
+        XCTAssertEqual(TempFiles.refusal(d, tier: .caution, now: now, open: [f.path]), .busy)
+        XCTAssertEqual(TempFiles.refusal(d, tier: .caution, now: now, open: nil), .busy)
+        // Seguro exige `safeIdle`: criado há pouco menos de 3 dias (no relógio do teste), recusa.
+        XCTAssertEqual(TempFiles.refusal(d, tier: .safe, now: now, open: []), .busy)
+        XCTAssertNil(TempFiles.refusal(d, tier: .safe, now: now.addingTimeInterval(3_600), open: []))
+        try touch("r/a.bin", recent)
+        XCTAssertEqual(TempFiles.refusal(d, tier: .caution, now: now, open: []), .busy)
+        XCTAssertEqual(TempFiles.refusal(root.appendingPathComponent("missing"), tier: .caution, now: now, open: []), .gone)
+    }
+
     /// Categoria vai pro analytics e pro histórico: nunca o nome da pasta.
     func testCategoriesAreKnownToAnalyticsAndVersioned() {
         for k in TempFiles.Kind.allCases {

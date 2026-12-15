@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 import ServiceManagement
 import UserNotifications
 import Sparkle
@@ -126,6 +127,8 @@ enum Prefs {
     static let quickCleanMinBytes: Int64 = 1_000_000_000
     /// Tiers recolhidos na lista do cleaner (chaves `Tier.key` separadas por vírgula).
     static let collapsedTiers = "collapsedTiers"
+    /// Caminhos que estavam na lista da última vez que o usuário a viu (selo "Novo").
+    static let seenTargetPaths = "seenTargetPaths"
     /// Ordem das seções do cleaner (chaves `Tier.key` separadas por vírgula).
     static let tierOrder = "tierOrder"
     /// Worktree "parada" = removível e sem nenhum arquivo tocado há N dias.
@@ -486,6 +489,8 @@ final class DiskScanner: ObservableObject {
     @Published var lastScan: Date?
     @Published var lastFreedBytes: Int64 = 0
     @Published var lastDeletePermanent = false
+    /// Bytes de temporários que foram pra Lixeira numa limpeza no modo permanente.
+    @Published var lastTempTrashedBytes: Int64 = 0
     @Published var justCleaned = false
     /// Comandos `git worktree add` pra desfazer a última remoção de worktrees
     /// (mostrados numa faixa até o usuário fechar).
@@ -510,6 +515,15 @@ final class DiskScanner: ObservableObject {
     @Published var trashEmptiedBytes: Int64?
     /// Nº de alertas de crescimento no último scan — badge do vigia no menu-bar.
     @Published var growthCount = 0
+    /// Caminhos da lista na última vez que o usuário a viu (selo "Novo").
+    /// nil = ainda sem referência: nada aparece como novo.
+    @Published private(set) var seenPaths: Set<String>? = SeenItems.load()
+    /// A aba do cleaner está na tela (a view atualiza ao abrir e ao trocar de aba).
+    var cleanerVisible = false
+    /// Último estado de uso recebido do AppDelegate (pra pegar a transição).
+    private var uiInUse = false
+    private var uiOpenedAt: Date?
+    private var uiInUseObserver: AnyCancellable?
 
     /// Evita disparar a notificação de disco baixo repetidamente: só notifica
     /// quando o espaço livre CRUZA pra baixo do limite.
@@ -541,6 +555,20 @@ final class DiskScanner: ObservableObject {
                   app.bundleIdentifier == "com.apple.dt.Xcode" else { return }
             self?.autoCleanIfDue(fromXcodeQuit: true)
         }
+        // Fechou o painel com o cleaner na tela: o que estava na lista foi visto.
+        uiInUseObserver = NotificationCenter.default.publisher(for: .harboflyUIInUse)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] note in
+                guard let self, let inUse = note.userInfo?["inUse"] as? Bool else { return }
+                if inUse && !self.uiInUse { self.uiOpenedAt = Date() }
+                if self.uiInUse && !inUse {
+                    let seconds = self.uiOpenedAt.map { Date().timeIntervalSince($0) } ?? 0
+                    if SeenItems.countsAsViewed(seconds: seconds, cleanerVisible: self.cleanerVisible) {
+                        self.markListSeen()
+                    }
+                }
+                self.uiInUse = inUse
+            }
         autoCleanTimer = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in
             self?.autoCleanIfDue(fromXcodeQuit: false)
             self?.worktreeReminderIfDue()
@@ -699,6 +727,26 @@ final class DiskScanner: ObservableObject {
         }
     }
 
+    /// Entrou na lista desde a última vez que o usuário a viu.
+    func isNew(_ t: CleanTarget) -> Bool { SeenItems.isNew(t.url.path, seen: seenPaths) }
+
+    /// O usuário viu a lista: o que está nela deixa de ser novo.
+    func markListSeen() {
+        let complete = !scanning && scanProgress == nil
+        let s = SeenItems.afterViewing(seen: seenPaths, shown: targets.map(\.url.path), complete: complete)
+        seenPaths = s
+        SeenItems.save(s)
+    }
+
+    /// Só estes itens deixam de ser novos (ex.: recolheu o grupo deles).
+    func markSeen(_ items: [CleanTarget]) {
+        // Sem referência nada é novo; criar uma só com estes itens marcaria o resto.
+        guard seenPaths != nil else { return }
+        let s = SeenItems.afterViewing(seen: seenPaths, shown: items.map(\.url.path), complete: false)
+        seenPaths = s
+        SeenItems.save(s)
+    }
+
     /// Descarta o resultado de um scan ainda rodando (ex.: o watchdog liberou a
     /// UI e o usuário limpou). Sem isso a reconciliação atrasada repunha na lista
     /// os itens recém-apagados, com o tamanho antigo. Devolve true se abandonou:
@@ -744,7 +792,7 @@ final class DiskScanner: ObservableObject {
             var wtOK = 0, wtLocked = 0, wtDirty = 0, wtOther = 0, wtPruned = 0
             var wtFreed: Int64 = 0
             // Arquivos abertos agora, medidos uma vez pro lote (só se há temporário).
-            var tempTrashed = false   // temporário sempre vai pra Lixeira, mesmo no modo permanente
+            var tempTrashedBytes: Int64 = 0   // temporário sempre vai pra Lixeira, mesmo no modo permanente
             let openNow: [String]? = deletable.contains { $0.isTemp } ? TempFiles.openPaths() : nil
             for item in deletable {
                 var ok = false
@@ -804,12 +852,14 @@ final class DiskScanner: ObservableObject {
                         else if r.contains("modified") || r.contains("untracked") { wtDirty += 1 }
                         else { wtOther += 1 }
                     }
-                } else if item.isTemp && !FileManager.default.fileExists(atPath: item.url.path) {
-                    gone = true
-                } else if item.isTemp && !TempFiles.stillIdle(item.url, open: openNow) {
-                    // Voltou a ser usada (ou há arquivo aberto) entre o scan e o clique: não mexe.
-                    rowNote = L10n.tempBusy
-                    if firstReason == nil { firstReason = "busy"; firstFailedCategory = item.category }
+                } else if item.isTemp, let tempRefusal = TempFiles.refusal(item.url, tier: item.tier, open: openNow) {
+                    if tempRefusal == .gone {
+                        gone = true
+                    } else {
+                        // Voltou a ser usada (ou há arquivo aberto) entre o scan e o clique: não mexe.
+                        rowNote = L10n.tempBusy
+                        if firstReason == nil { firstReason = "busy"; firstFailedCategory = item.category }
+                    }
                 } else if item.category == "AppUpdater",
                           item.url.lastPathComponent.hasSuffix(AppUpdaterCache.shipItSuffix),
                           AppUpdaterCache.shipItRunning() {
@@ -838,7 +888,7 @@ final class DiskScanner: ObservableObject {
                     }
                 }
                 if ok {
-                    if item.isTemp { tempTrashed = true }
+                    if item.isTemp { tempTrashedBytes += itemFreed }
                     freed += itemFreed
                     count += 1
                     byCategory[item.category, default: 0] += itemFreed
@@ -868,14 +918,17 @@ final class DiskScanner: ObservableObject {
             let undoFinal = undo
             let wt = (wtOK, wtLocked, wtDirty, wtOther, wtPruned, wtFreed)
             let failed = anyFailed, failReason = firstReason, failCategory = firstFailedCategory
-            let wentToTrash = !permanently || tempTrashed
+            let tempTrashedFinal = tempTrashedBytes
             DispatchQueue.main.async {
                 CleanLog.record(bytes: freedFinal, count: countFinal, byCategory: categories, source: source)
                 if !undoFinal.isEmpty { self?.worktreeUndo = undoFinal }
                 Analytics.worktreesRemoved(source: source.rawValue, ok: wt.0, refusedLocked: wt.1, refusedDirty: wt.2,
                                            refusedOther: wt.3, pruned: wt.4, freedBytes: wt.5)
                 self?.lastFreedBytes = freedFinal
-                self?.lastDeletePermanent = !wentToTrash
+                // Modo permanente com temporários no lote: eles foram pra Lixeira. A
+                // mensagem conta só o que saiu de vez e avisa o resto à parte.
+                self?.lastDeletePermanent = permanently && freedFinal > tempTrashedFinal
+                self?.lastTempTrashedBytes = permanently ? tempTrashedFinal : 0
                 self?.justCleaned = true
                 self?.deleting = false
                 Analytics.deleteConfirmed(mode: permanently ? "permanent" : "trash",
@@ -1389,12 +1442,15 @@ final class DiskScanner: ObservableObject {
     /// ~/.cache é, por definição, regenerável (tier seguro). Pula os que já têm
     /// scanner próprio com tier caution (modelos de IA) pra não duplicar/rebaixar.
     /// Sobras paradas há 1 dia ou mais em `/private/tmp` e no `$TMPDIR`
-    /// (regras em `TempFiles`). Tier cuidado: um programa ainda pode precisar.
+    /// (regras em `TempFiles`). Tier cuidado, exceto o que se refaz sozinho e
+    /// está parado há `TempFiles.safeIdle` (aí seguro).
     private func scanTempFiles() -> [CleanTarget] {
-        TempFiles.scan(minBytes: minBytes).map { n in
+        let now = Date()
+        return TempFiles.scan(minBytes: minBytes, now: now).map { n in
             let kind = TempFiles.kind(of: n.url)
             return CleanTarget(url: n.url, label: TempFiles.label(for: n.url), detailKey: kind.detailKey,
-                               tier: .caution, bytes: n.bytes, lastModified: n.newest,
+                               tier: TempFiles.tier(n.url, kind: kind, newest: n.newest, now: now),
+                               bytes: n.bytes, lastModified: n.newest,
                                categoryOverride: kind.category, isTemp: true)
         }
     }
@@ -2228,6 +2284,8 @@ final class DiskScanner: ObservableObject {
         let devRoot = home.appendingPathComponent("Development").path
         let cleanable = targets.filter { t in
             guard t.tier == .safe, !t.isDocker, !t.isGitGC, !t.isWorktree else { return false }
+            // Sobra de build/teste no /tmp custa refazer: fora do escopo "só caches".
+            if t.isTemp { return scope != "caches" }
             let isStaleProject = (t.staleDays ?? 0) >= Prefs.staleThresholdDays
             if t.url.path.hasPrefix(devRoot) {
                 // Artifacts dentro do projeto (node_modules, .build…): só de
@@ -2958,9 +3016,11 @@ struct ContentView: View {
             ScanLog.record()   // o usuário abriu a janela: conta como uso (máx 1/h)
             PriceFeed.refreshIfDue()   // o app fica aberto por semanas: checa ao abrir também
             if scanner.targets.isEmpty { scanner.scan(trigger: "open") }
+            scanner.cleanerVisible = (pane == .cleaner)
         }
         .onReceive(timer) { _ in scanner.scan(trigger: "timer") }
         .onChange(of: pane) { _, p in
+            scanner.cleanerVisible = (p == .cleaner)
             let name: String
             switch p {
             case .cleaner: name = "cleaner"
@@ -3211,11 +3271,16 @@ struct ContentView: View {
                 Text(freed > 0 ? "🎉" : "☕").font(.system(size: 44))
                 Text(freed > 0
                      ? (scanner.lastDeletePermanent
-                        ? L10n.recovered(fmt(freed))
+                        ? L10n.recovered(fmt(freed - scanner.lastTempTrashedBytes))
                         : L10n.trashed(fmt(freed)))
                      : L10n.thanks)
                     .font(.title3.bold())
                     .multilineTextAlignment(.center)
+                if freed > 0 && scanner.lastDeletePermanent && scanner.lastTempTrashedBytes > 0 {
+                    Text(L10n.tempTrashedNote(fmt(scanner.lastTempTrashedBytes)))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
 
                 // Histórico: quanto o app já liberou na vida toda.
                 if totalFreedBytes > 0 && Int64(totalFreedBytes) != freed {
@@ -3676,12 +3741,25 @@ struct ContentView: View {
         Set(collapsedTiers.split(separator: ",").map(String.init))
     }
 
+    /// Grupo recolhido abre sozinho quando ganha item novo (senão o novo fica
+    /// escondido sem nenhum sinal).
     private func isExpanded(_ tier: Tier) -> Bool {
         !cleanerQuery.trimmingCharacters(in: .whitespaces).isEmpty || !collapsedTierKeys.contains(tier.key)
+            || hasNewItems(tier)
+    }
+
+    private func hasNewItems(_ tier: Tier) -> Bool {
+        scanner.targets.contains { $0.tier == tier && scanner.isNew($0) }
     }
 
     private func toggleCollapsed(_ tier: Tier) {
         var keys = collapsedTierKeys
+        if keys.contains(tier.key) && hasNewItems(tier) {
+            // Aberto só por ter item novo: recolher = dar os novos como vistos.
+            Analytics.uiChanged(kind: "collapse", value: tier.key)
+            scanner.markSeen(scanner.targets.filter { $0.tier == tier })
+            return
+        }
         let collapsing = !keys.contains(tier.key)
         Analytics.uiChanged(kind: collapsing ? "collapse" : "expand", value: tier.key)
         if keys.contains(tier.key) { keys.remove(tier.key) } else { keys.insert(tier.key) }
@@ -3727,6 +3805,14 @@ struct ContentView: View {
     private func growthBadge(_ text: String) -> some View {
         Text(text).font(.caption.bold()).foregroundStyle(.orange)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Item que entrou na lista desde a última vez que o usuário a viu.
+    private var newBadge: some View {
+        Text(L10n.newItemBadge).font(.caption2.bold()).foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .background(Color.accentColor.opacity(0.15)).clipShape(Capsule())
+            .fixedSize()
     }
 
     /// Depois de remover worktrees: como trazer de volta (fica até fechar).
@@ -3886,6 +3972,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(t.displayLabel).font(.headline).lineLimit(1)
+                    if scanner.isNew(t) { newBadge }
                     if t.tier == .caution {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.caption).foregroundStyle(.orange)
@@ -4101,6 +4188,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(t.displayLabel).font(.headline).lineLimit(1)
+                    if scanner.isNew(t) { newBadge }
                     Spacer()
                     Text(fmt(t.bytes)).font(.headline.monospacedDigit())
                 }
@@ -4503,6 +4591,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             let inUse = NSApp.isActive && NSApp.windows.contains { $0.isKeyWindow && $0.isVisible }
             if inUse { Analytics.uiOpened() } else { Analytics.uiClosed() }
+            NotificationCenter.default.post(name: .harboflyUIInUse, object: nil, userInfo: ["inUse": inUse])
         }
     }
 

@@ -138,10 +138,15 @@ enum CLI {
         var freed: Int64 = 0
         var cleaned = 0
         var byCategory: [String: Int64] = [:]
+        // Temporário seguro: mesma rechecagem do app na hora de apagar.
+        let openNow: [String]? = !dryRun && eligible.contains { $0.isTemp } ? TempFiles.openPaths() : nil
         for t in eligible {
             if dryRun {
                 print("would trash:  \(pad(fmt(t.bytes)))  \(t.displayLabel)")
                 freed += t.bytes
+            } else if t.isTemp, let refusal = TempFiles.refusal(t.url, tier: t.tier, open: openNow) {
+                print(refusal == .gone ? "gone:     \(t.displayLabel)"
+                                       : "SKIPPED:  \(t.displayLabel) — in use since the scan, or open files could not be checked")
             } else if (try? FileManager.default.trashItem(at: t.url, resultingItemURL: nil)) != nil {
                 print("trashed:  \(pad(fmt(t.bytes)))  \(t.displayLabel)")
                 freed += t.bytes
