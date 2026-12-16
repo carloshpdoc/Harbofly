@@ -2991,6 +2991,8 @@ struct ContentView: View {
     @State private var projectFolders: [DevRoots.Folder] = []
     @State private var projectFoldersChanged = false
     @State private var projectFolderRefused = false
+    /// Altura do cleaner fora da lista (abas, cabeçalho, rodapé), medida.
+    @State private var cleanerChromeHeight: CGFloat = 0
     @State private var feedbackText = ""
     @State private var feedbackContact = ""
     /// Categoria do feedback: "bug" | "idea" | "other" (segmenta os insights).
@@ -3125,6 +3127,12 @@ struct ContentView: View {
                 }
             }
             .padding(12)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                // Só na aba Limpeza, que é a que tem a lista que cede altura.
+                guard pane == .cleaner else { return }
+                let chrome = height - cleanerListHeight
+                if abs(chrome - cleanerChromeHeight) > 1 { cleanerChromeHeight = chrome }
+            }
             .disabled(confirming || showSupport || showFeedback || showAutoOffer || showProjectFolders || yearRecap != nil)
 
             if confirming { confirmOverlay }
@@ -3869,10 +3877,7 @@ struct ContentView: View {
                     }
                     .padding(.trailing, 4)
                 }
-                // A faixa de limpeza rápida ocupa ~70pt: a lista cede essa altura
-                // pra janela não crescer além da tela.
-                .frame(height: 440 - (showQuickClean ? 70 : 0)
-                                    - (showQuickClean && quickCleanListOpen ? Self.quickCleanListHeight : 0))
+                .frame(height: cleanerListHeight)
             }
         }
     }
@@ -4070,6 +4075,23 @@ struct ContentView: View {
     private var safeBytes: Int64 { safeTargets.reduce(0) { $0 + $1.bytes } }
 
     static let quickCleanListHeight: CGFloat = 170
+    static let cleanerListIdealHeight: CGFloat = 440
+    static let cleanerListMinHeight: CGFloat = 200
+    /// Barra de título da janela (ou a seta do popover) e uma folga acima do Dock.
+    static let screenMargin: CGFloat = 44
+
+    /// Altura da lista do cleaner. A janela mede o conteúdo (fixedSize), então
+    /// sem teto ela passava da área útil da tela: com o auto-clean ligado e a
+    /// linha de pastas de projeto, 1059 pt numa tela de 1007 (medido em
+    /// 2026-12-16), com o rodapé atrás do Dock. A lista cede o que faltar.
+    /// A faixa de limpeza rápida ocupa ~70pt: a lista também cede essa altura.
+    private var cleanerListHeight: CGFloat {
+        let ideal = Self.cleanerListIdealHeight - (showQuickClean ? 70 : 0)
+            - (showQuickClean && quickCleanListOpen ? Self.quickCleanListHeight : 0)
+        guard cleanerChromeHeight > 0, let screen = NSScreen.main?.visibleFrame.height else { return ideal }
+        let fit = screen - cleanerChromeHeight - Self.screenMargin
+        return max(min(ideal, fit), min(ideal, Self.cleanerListMinHeight))
+    }
 
     /// Recap a convidar na aba de limpeza: de 15/dez a 31/jan, uma vez por ano,
     /// e só se houver limpeza no ano.
