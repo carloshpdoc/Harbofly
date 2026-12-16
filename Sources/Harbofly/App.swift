@@ -2412,7 +2412,7 @@ final class DiskScanner: ObservableObject {
                 // Artifacts dentro do projeto (node_modules, .build…): só de
                 // projetos parados, e nunca no escopo mais conservador.
                 // Nunca de pasta tirada da busca, nem o que o usuário ainda não
-                // viu na lista: uma pasta de projetos detectada na 1.18.4 não é
+                // viu na lista: uma pasta de projetos detectada na 1.19.0 não é
                 // limpa sozinha antes de ele olhar.
                 if DevRoots.isUnderExcluded(t.url.path, excludedFolders) || isNew(t) { return false }
                 return scope != "caches" && isStaleProject
@@ -2945,7 +2945,7 @@ final class DiskScanner: ObservableObject {
 // MARK: - UI
 
 /// Painel ativo do popover/janela: limpeza de disco, duplicatas ou histórico.
-enum Pane { case cleaner, duplicates, uninstall, startup, processes, stats }
+enum Pane { case cleaner, map, duplicates, uninstall, startup, processes, stats }
 
 struct ContentView: View {
     @ObservedObject var scanner: DiskScanner
@@ -2956,6 +2956,7 @@ struct ContentView: View {
     @ObservedObject var processes: DevProcessesManager
     @ObservedObject var account: AccountManager
     @ObservedObject private var hibernation = HibernationManager.shared
+    @ObservedObject private var mapper = DiskMapper.shared
     @Environment(\.openWindow) private var openWindow
     @State private var pane: Pane = .cleaner
     @State private var selection = Set<UUID>()
@@ -3100,6 +3101,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Picker("", selection: $pane) {
                     Text(L10n.paneCleaner).tag(Pane.cleaner)
+                    Text(L10n.paneMap).tag(Pane.map)
                     Text(L10n.paneDuplicates).tag(Pane.duplicates)
                     Text(L10n.paneUninstall).tag(Pane.uninstall)
                     Text(L10n.paneStartup).tag(Pane.startup)
@@ -3114,6 +3116,11 @@ struct ContentView: View {
                     listSection
                     Divider()
                     footer
+                } else if pane == .map {
+                    DiskMapView(mapper: mapper, targets: scanner.targets) { query in
+                        cleanerQuery = query
+                        pane = .cleaner
+                    }
                 } else if pane == .duplicates {
                     DuplicatesView(scanner: duplicates)
                 } else if pane == .uninstall {
@@ -3163,6 +3170,7 @@ struct ContentView: View {
             let name: String
             switch p {
             case .cleaner: name = "cleaner"
+            case .map: name = "map"
             case .duplicates: name = "duplicates"
             case .uninstall: name = "uninstall"
             case .startup: name = "startup"
@@ -3171,6 +3179,7 @@ struct ContentView: View {
             }
             Analytics.paneSwitched(to: name)     // tempo em cada aba
             if p == .duplicates { Analytics.featureUsed("duplicates") }
+            else if p == .map { Analytics.featureUsed("map") }
             else if p == .stats { Analytics.featureUsed("history") }
             else if p == .startup { Analytics.featureUsed("startup") }
         }

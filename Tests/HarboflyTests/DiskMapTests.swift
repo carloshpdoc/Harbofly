@@ -1,0 +1,295 @@
+import XCTest
+import SwiftUI
+@testable import Harbofly
+
+/// Mapa do espaço (1.19): a pizza tem de somar o que está no disco, sem perder
+/// item calado e sem abrir o que pode travar ou pedir permissão.
+final class DiskMapTests: XCTestCase {
+    private var root: URL!
+    private let fm = FileManager.default
+
+    override func setUpWithError() throws {
+        let raw = fm.temporaryDirectory.appendingPathComponent("diskmap-\(UUID().uuidString)")
+        try fm.createDirectory(at: raw, withIntermediateDirectories: true)
+        root = URL(fileURLWithPath: try XCTUnwrap(TempFiles.canonical(raw.path)), isDirectory: true)
+    }
+
+    override func tearDownWithError() throws {
+        // Pasta sem permissão de leitura não sai com removeItem.
+        if let en = fm.enumerator(atPath: root.path) {
+            for case let rel as String in en {
+                chmod(root.appendingPathComponent(rel).path, 0o755)
+            }
+        }
+        try? fm.removeItem(at: root)
+    }
+
+    @discardableResult
+    private func file(_ rel: String, bytes: Int) throws -> URL {
+        let u = root.appendingPathComponent(rel)
+        try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 0x5A, count: bytes).write(to: u)
+        return u
+    }
+
+    /// Soma independente do mapa: `lstat` de tudo, hard link uma vez só.
+    private func allocated(_ dir: URL) -> Int64 {
+        var total: Int64 = 0
+        var seen = Set<InodeKey>()
+        func add(_ path: String) {
+            var st = stat()
+            guard lstat(path, &st) == 0 else { return }
+            if (st.st_mode & S_IFMT) == S_IFREG && st.st_nlink > 1
+                && !seen.insert(InodeKey(dev: st.st_dev, ino: st.st_ino)).inserted { return }
+            total += Int64(st.st_blocks) * 512
+        }
+        add(dir.path)
+        if let en = fm.enumerator(atPath: dir.path) {
+            for case let rel as String in en { add(dir.appendingPathComponent(rel).path) }
+        }
+        return total
+    }
+
+    private let mb = 1 << 20
+
+    func testMeasureSumsAllocatedBytesAndClosesTheCount() throws {
+        try file("big.bin", bytes: 3 * mb)
+        try file("a/small1.txt", bytes: 100)
+        try file("a/small2.txt", bytes: 5_000)
+        try file("a/b/medium.bin", bytes: 2 * mb)
+        try file("tiny/x.txt", bytes: 10)
+        // Link para fora: não é seguido (senão o mapa somaria o disco inteiro).
+        let outside = try file("../\(root.lastPathComponent)-outside.bin", bytes: 4 * mb)
+        defer { try? fm.removeItem(at: outside) }
+        try fm.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: outside)
+
+        let (node, tally) = DiskMapBuilder.measure(path: root.path, progress: MapProgress())
+
+        XCTAssertTrue(tally.coverageOK, "\(tally)")
+        XCTAssertEqual(tally.files, 5)
+        XCTAssertEqual(tally.symlinks, 1)
+        XCTAssertEqual(tally.dirs, 4)   // raiz, a, a/b, tiny
+        XCTAssertEqual(node.bytes, allocated(root))
+        XCTAssertEqual(node.files, 6)   // 5 arquivos + o link
+        // Acima do piso viram nó; `tiny` e os arquivinhos vão para "itens menores".
+        XCTAssertEqual(node.children.map(\.name), ["big.bin", "a"])
+        XCTAssertEqual(node.children.first?.kind, .file)
+        XCTAssertEqual(node.otherCount, 2)   // tiny + link
+        let a = try XCTUnwrap(node.find(root.appendingPathComponent("a").path))
+        XCTAssertEqual(a.children.map(\.name), ["b"])
+        XCTAssertEqual(a.otherCount, 2)
+        XCTAssertEqual(node.bytes, node.children.reduce(0) { $0 + $1.bytes } + node.otherBytes,
+                       "o que não virou fatia está em itens menores")
+    }
+
+    func testHardLinkCountsOnce() throws {
+        let f = try file("one.bin", bytes: 2 * mb)
+        try fm.linkItem(at: f, to: root.appendingPathComponent("two.bin"))
+        let (node, tally) = DiskMapBuilder.measure(path: root.path, progress: MapProgress())
+        XCTAssertTrue(tally.coverageOK)
+        XCTAssertEqual(tally.hardLinkRepeats, 1)
+        XCTAssertEqual(node.bytes, allocated(root))
+        XCTAssertEqual(node.children.count, 1, "a segunda entrada do mesmo arquivo pesa zero")
+    }
+
+    /// Pasta que o macOS não deixa ler entra na conta como ilegível: não some.
+    func testUnreadableFolderIsCountedNotLost() throws {
+        try file("open/ok.bin", bytes: 2 * mb)
+        try file("locked/secret.bin", bytes: 2 * mb)
+        chmod(root.appendingPathComponent("locked").path, 0)
+        let (node, tally) = DiskMapBuilder.measure(path: root.path, progress: MapProgress())
+        XCTAssertTrue(tally.coverageOK, "\(tally)")
+        XCTAssertEqual(tally.unreadable, 1)
+        XCTAssertNotNil(node.find(root.appendingPathComponent("open").path))
+    }
+
+    func testCancelledMeasureIsMarkedIncomplete() throws {
+        for i in 0..<300 { try file("d/\(i).txt", bytes: 10) }
+        let progress = MapProgress()
+        progress.cancel()
+        let (_, tally) = DiskMapBuilder.measure(path: root.path, progress: progress)
+        XCTAssertTrue(tally.interrupted)
+        XCTAssertFalse(tally.coverageOK)
+    }
+
+    /// Nuvem nunca é aberta; dados de outros apps só com Acesso Total ao Disco.
+    /// O que fica de fora aparece com o motivo.
+    func testPlanSkipsCloudAndOtherAppsData() throws {
+        try file("Library/Caches/c.bin", bytes: 2 * mb)
+        try file("Library/CloudStorage/Drive/f.bin", bytes: 10)
+        try file("Library/Mobile Documents/x/f.bin", bytes: 10)
+        try file("Library/Containers/com.other/f.bin", bytes: 10)
+        try file("Library/Group Containers/g.other/f.bin", bytes: 10)
+        try file("Projects/p.bin", bytes: 2 * mb)
+        try file("loose.txt", bytes: 10)
+
+        let plan = DiskMapPlan.make(home: root.path, fullDiskAccess: false, systemTemp: nil)
+        let jobNames = Set(plan.jobs.map(\.name))
+        XCTAssertEqual(jobNames, ["Caches", "Projects"])
+        let skipped = Dictionary(uniqueKeysWithValues: plan.skipped.map { ($0.node.name, $0.node.status) })
+        XCTAssertEqual(skipped["CloudStorage"], .skipped(.cloud))
+        XCTAssertEqual(skipped["Mobile Documents"], .skipped(.cloud))
+        XCTAssertEqual(skipped["Containers"], .skipped(.otherApps))
+        XCTAssertEqual(skipped["Group Containers"], .skipped(.otherApps))
+
+        let withAccess = DiskMapPlan.make(home: root.path, fullDiskAccess: true, systemTemp: nil)
+        XCTAssertTrue(withAccess.jobs.contains { $0.name == "Containers" })
+        XCTAssertFalse(withAccess.skipped.contains { $0.node.name == "Containers" })
+        XCTAssertTrue(withAccess.skipped.contains { $0.node.status == .skipped(.cloud) })
+    }
+
+    /// O plano montado soma o mesmo que medir a home de uma vez (sem as pastas
+    /// puladas), e cada parte ainda não medida aparece como "medindo…".
+    func testAssembledPlanMatchesDirectMeasure() throws {
+        try file("Library/Caches/c.bin", bytes: 2 * mb)
+        try file("Library/Logs/l.txt", bytes: 100)
+        try file("Library/prefs.plist", bytes: 50)
+        try file("Projects/p.bin", bytes: 3 * mb)
+        try file("Projects/src/a.txt", bytes: 300)
+        try file("loose.bin", bytes: 2 * mb)
+
+        let plan = DiskMapPlan.make(home: root.path, fullDiskAccess: true, systemTemp: nil)
+        let pending = plan.assemble([:])
+        XCTAssertTrue(pending.find(root.appendingPathComponent("Projects").path)?.status == .pending)
+
+        let lock = NSLock()
+        nonisolated(unsafe) var done: [Int: MapNode] = [:]
+        nonisolated(unsafe) var jobs = MapTally()
+        DiskMapRunner.run(plan, progress: MapProgress()) { i, node, t in
+            lock.lock(); done[i] = node; jobs.add(t); lock.unlock()
+        }
+        let tree = plan.assemble(done)
+        var tally = plan.tally
+        tally.add(jobs)
+        let (direct, directTally) = DiskMapBuilder.measure(path: root.path, progress: MapProgress())
+
+        XCTAssertTrue(tally.coverageOK, "\(tally)")
+        // A raiz da home não é um item do plano (é o ponto de partida).
+        XCTAssertEqual(tally.enumerated, directTally.enumerated - 1)
+        XCTAssertEqual(tree.bytes + rootDirBlocks(), direct.bytes)
+        XCTAssertEqual(tree.children.map(\.name), direct.children.map(\.name))
+    }
+
+    private func rootDirBlocks() -> Int64 {
+        var st = stat()
+        return lstat(root.path, &st) == 0 ? Int64(st.st_blocks) * 512 : 0
+    }
+
+    /// Medir de novo uma pasta com mais detalhe troca o nó e corrige os totais acima.
+    func testReplaceAdjustsEveryFolderAbove() {
+        var leaf = MapNode(name: "c", path: "/h/a/b/c", kind: .folder, bytes: 10)
+        leaf.otherBytes = 10
+        var b = MapNode(name: "b", path: "/h/a/b", kind: .folder, floor: 1)
+        b.absorb(leaf)
+        var a = MapNode(name: "a", path: "/h/a", kind: .folder, floor: 1)
+        a.absorb(b)
+        var root = MapNode(name: "h", path: "/h", kind: .folder, floor: 1)
+        root.absorb(a)
+        XCTAssertEqual(root.bytes, 10)
+
+        var fresh = MapNode(name: "c", path: "/h/a/b/c", kind: .folder, bytes: 25, files: 3)
+        fresh.children = [MapNode(name: "x", path: "/h/a/b/c/x", kind: .file, bytes: 25, files: 1)]
+        XCTAssertTrue(root.replace("/h/a/b/c", with: fresh))
+        XCTAssertEqual(root.bytes, 25)
+        XCTAssertEqual(root.find("/h/a")?.bytes, 25)
+        XCTAssertEqual(root.find("/h/a/b/c")?.children.first?.name, "x")
+        XCTAssertFalse(root.replace("/h/zzz", with: fresh))
+        XCTAssertFalse(root.replace("/hx/a", with: fresh), "prefixo de nome não é pasta-mãe")
+    }
+
+    // MARK: pizza
+
+    private func sample() -> MapNode {
+        var root = MapNode(name: "h", path: "/h", kind: .folder)
+        root.floor = 1
+        // Como numa medição real: o conteúdo pequeno de cada pasta está em otherBytes.
+        for (n, b) in [("a", 50), ("b", 30), ("c", 20)] {
+            root.absorb(MapNode(name: n, path: "/h/\(n)", kind: .folder, bytes: Int64(b),
+                                otherBytes: Int64(b), otherCount: 3))
+        }
+        return root
+    }
+
+    func testSlicesAreProportionalAndClickable() throws {
+        let all = Sunburst.segments(sample())
+        // Pasta só com itens pequenos ganha, por fora, um anel de "itens menores".
+        XCTAssertEqual(all.filter { $0.depth == 2 }.map(\.kind), [.other, .other, .other])
+        let segs = all.filter { $0.depth == 1 }
+        XCTAssertEqual(segs.map(\.path), ["/h/a", "/h/b", "/h/c"])
+        XCTAssertEqual(segs[0].end - segs[0].start, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(segs[1].end - segs[1].start, 0.3, accuracy: 1e-9)
+        XCTAssertEqual(segs[2].end, 1, accuracy: 1e-9)
+
+        let size = CGSize(width: 300, height: 300)
+        let (_, center, ring) = Sunburst.radii(size)
+        let r = center + ring / 2   // meio do primeiro anel
+        // Topo, um pouco à direita (sentido horário): primeira fatia.
+        let p1 = CGPoint(x: 150 + r * sin(0.2), y: 150 - r * cos(0.2))
+        XCTAssertEqual(Sunburst.hit(p1, in: size, segments: segs), .segment(segs[0]))
+        // Logo à esquerda do topo: fim da volta, última fatia.
+        let p3 = CGPoint(x: 150 - r * sin(0.2), y: 150 - r * cos(0.2))
+        XCTAssertEqual(Sunburst.hit(p3, in: size, segments: segs), .segment(segs[2]))
+        XCTAssertEqual(Sunburst.hit(CGPoint(x: 150, y: 150), in: size, segments: segs), .center)
+        XCTAssertNil(Sunburst.hit(CGPoint(x: 1, y: 1), in: size, segments: segs))
+    }
+
+    func testTinyItemsJoinTheSmallerItemsSlice() {
+        var root = MapNode(name: "h", path: "/h", kind: .folder)
+        root.floor = 1
+        root.absorb(MapNode(name: "big", path: "/h/big", kind: .folder, bytes: 10_000))
+        root.absorb(MapNode(name: "dust", path: "/h/dust", kind: .file, bytes: 1))
+        root.bytes += 40
+        root.otherBytes += 40
+        root.otherCount += 7
+        let segs = Sunburst.segments(root).filter { $0.depth == 1 }
+        XCTAssertEqual(segs.map(\.kind), [.node, .other])
+        XCTAssertEqual(segs.last?.bytes, 41)
+        XCTAssertEqual(segs.last?.count, 8)
+    }
+
+    // MARK: cores
+
+    func testKnowledgeFindsOwnerAndWhatIsInside() {
+        let k = MapKnowledge([
+            CleanTarget(url: URL(fileURLWithPath: "/h/dev/app/node_modules"), detailKey: \.tempCursor,
+                        tier: .safe, bytes: 700),
+            CleanTarget(url: URL(fileURLWithPath: "/var/folders/xy/T/cursor"), detailKey: \.tempCursor,
+                        tier: .caution, bytes: 300),
+        ])
+        XCTAssertEqual(k.owner(of: "/h/dev/app/node_modules/react")?.tier, .safe)
+        XCTAssertNil(k.owner(of: "/h/dev/app"))
+        XCTAssertEqual(k.inside("/h/dev")[.safe], 700)
+        XCTAssertNil(k.inside("/h/de")[.safe], "prefixo de nome não é pasta-mãe")
+        XCTAssertEqual(k.owner(of: "/private/var/folders/xy/T/cursor")?.tier, .caution,
+                       "/var é link para /private/var: o mapa usa o caminho real")
+    }
+
+    /// A linha do espaço purgeável usa a home como endereço: no mapa ela pintava a
+    /// pizza inteira de azul (visto na tela em 2026-12-16). Item da home ou acima
+    /// dela não diz nada do conteúdo e fica de fora.
+    func testHomeWideItemDoesNotPaintEverything() {
+        let k = MapKnowledge([
+            CleanTarget(url: URL(fileURLWithPath: "/h"), detailKey: \.tempCursor, tier: .info, bytes: 9_000),
+            CleanTarget(url: URL(fileURLWithPath: "/"), detailKey: \.tempCursor, tier: .info, bytes: 9_000),
+            CleanTarget(url: URL(fileURLWithPath: "/h/Library/Caches"), detailKey: \.tempCursor,
+                        tier: .safe, bytes: 10),
+        ], home: "/h")
+        XCTAssertNil(k.owner(of: "/h"))
+        XCTAssertNil(k.owner(of: "/h/Documents"))
+        XCTAssertEqual(k.owner(of: "/h/Library/Caches/x")?.tier, .safe)
+        XCTAssertEqual(k.inside("/h"), [.safe: 10])
+    }
+
+    /// Pasta conhecida pinta da cor do tier; pasta de arquivos do usuário fica cinza.
+    func testSliceColorFollowsWhatCleanupKnows() {
+        let known = MapKnowledge([
+            CleanTarget(url: URL(fileURLWithPath: "/h/a"), detailKey: \.tempCursor, tier: .safe, bytes: 50),
+        ])
+        let root = sample()
+        let segs = Sunburst.segments(root)
+        let safe = MapPalette.color(for: segs[0], node: root.find("/h/a"), known: known)
+        XCTAssertEqual(safe, MapPalette.color(MapPalette.rgb(.safe)))
+        let user = MapPalette.color(for: segs[1], node: root.find("/h/b"), known: known)
+        XCTAssertNotEqual(user, safe)
+    }
+}

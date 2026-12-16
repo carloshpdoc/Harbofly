@@ -8,7 +8,7 @@ enum CLI {
     /// Primeiro argumento que faz o binário rodar como CLI; qualquer outro abre o
     /// app. Tem de casar com os `case` de `run`.
     static let commands: Set<String> = [
-        "scan", "clean", "dups", "duplicates", "volumes", "disks", "index", "compare", "processes", "roots",
+        "scan", "clean", "dups", "duplicates", "volumes", "disks", "index", "compare", "processes", "roots", "map",
         "help", "--help", "-h", "version", "--version",
     ]
 
@@ -66,6 +66,14 @@ enum CLI {
             return processes(json: args.contains("--json"))
         case "roots":
             return roots(json: args.contains("--json"))
+        case "map":
+            let rest = Array(args.dropFirst())
+            var depth = 2
+            if let i = rest.firstIndex(of: "--depth"), i + 1 < rest.count, let d = Int(rest[i + 1]) { depth = max(1, d) }
+            let paths = rest.enumerated().filter { i, a in
+                !a.hasPrefix("-") && !(i > 0 && rest[i - 1] == "--depth")
+            }.map(\.element)
+            return map(path: paths.first, depth: depth, json: rest.contains("--json"))
         case "version", "--version":
             print("\(AppInfo.name) \(AppInfo.version) (build \(AppInfo.build))")
             return 0
@@ -534,7 +542,7 @@ enum CLI {
             return 0
         }
         if folders.isEmpty {
-            print("No project folder found. Add one in the app (Project folders → Edit…).")
+            print("No project folder found. Add one in the app (Add project folders…).")
             return 0
         }
         for f in folders {
@@ -543,6 +551,77 @@ enum CLI {
                   + f.url.path.replacingOccurrences(of: home.path, with: "~"))
         }
         return 0
+    }
+
+    /// O mapa do espaço, em texto: a mesma medição da aba Mapa (sem path = a home
+    /// e os temporários do usuário), com a conta de cobertura no fim.
+    private static func map(path: String?, depth: Int, json: Bool) -> Int32 {
+        let home = NSHomeDirectory()
+        let progress = MapProgress()
+        var root: MapNode
+        var tally: MapTally
+        if let path {
+            let p = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).resolvingSymlinksInPath().path
+            guard FileManager.default.fileExists(atPath: p) else {
+                fputs("error: \(path) does not exist\n", stderr)
+                return 1
+            }
+            (root, tally) = DiskMapRunner.guarded(path: p, name: (p as NSString).lastPathComponent, kind: .folder,
+                                                  floor: DiskMapBuilder.defaultFloor, progress: progress)
+        } else {
+            let plan = DiskMapPlan.make(home: home, fullDiskAccess: DiskMapper.fullDiskAccess,
+                                        systemTemp: DiskMapper.systemTemp)
+            let lock = NSLock()
+            nonisolated(unsafe) var done: [Int: MapNode] = [:]
+            nonisolated(unsafe) var jobs = MapTally()
+            DiskMapRunner.run(plan, progress: progress) { i, node, t in
+                lock.lock(); done[i] = node; jobs.add(t); lock.unlock()
+            }
+            root = plan.assemble(done)
+            tally = plan.tally
+            tally.add(jobs)
+        }
+        let tilde: (String) -> String = { $0.hasPrefix(home) ? "~" + $0.dropFirst(home.count) : $0 }
+        func row(_ n: MapNode) -> [String: Any] {
+            var r: [String: Any] = ["path": n.path, "bytes": n.bytes, "files": n.files, "otherBytes": n.otherBytes]
+            if case .skipped(let why) = n.status { r["skipped"] = why.rawValue }
+            return r
+        }
+        func walk(_ n: MapNode, _ level: Int, _ out: inout [[String: Any]], _ lines: inout [String]) {
+            guard level <= depth else { return }
+            var r = row(n); r["depth"] = level; out.append(r)
+            let pad = String(repeating: "  ", count: level)
+            let size = fmt(n.bytes).padding(toLength: 10, withPad: " ", startingAt: 0)
+            lines.append("\(pad)\(size) \(level == 0 ? tilde(n.path) : n.name)")
+            for c in n.children where c.status == .measured { walk(c, level + 1, &out, &lines) }
+        }
+        var rows: [[String: Any]] = []
+        var lines: [String] = []
+        walk(root, 0, &rows, &lines)
+        let skipped = root.skipped()
+        let cov = "\(tally.enumerated) items = \(tally.dirs) folders + \(tally.files) files + \(tally.symlinks) links"
+            + " + \(tally.special) special + \(tally.unreadable) unreadable + \(tally.errors) errors"
+            + " (\(tally.hardLinkRepeats) hard-link repeats counted once)"
+        if json {
+            let out: [String: Any] = [
+                "root": row(root), "nodes": rows, "coverageOK": tally.coverageOK,
+                "tally": ["enumerated": tally.enumerated, "dirs": tally.dirs, "files": tally.files,
+                          "symlinks": tally.symlinks, "special": tally.special, "unreadable": tally.unreadable,
+                          "errors": tally.errors, "hardLinkRepeats": tally.hardLinkRepeats,
+                          "interrupted": tally.interrupted],
+                "skipped": skipped.map(row),
+            ]
+            if let d = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) {
+                print(String(decoding: d, as: UTF8.self))
+            }
+        } else {
+            lines.forEach { print($0) }
+            for s in skipped {
+                if case .skipped(let why) = s.status { print("not measured (\(why.rawValue)): \(tilde(s.path))") }
+            }
+            print("coverage \(tally.coverageOK ? "OK" : "INCOMPLETE"): \(cov)")
+        }
+        return tally.coverageOK ? 0 : 2
     }
 
     private static func processes(json: Bool) -> Int32 {
@@ -613,6 +692,9 @@ enum CLI {
                                            stopping them is done in the app.
           harbofly roots [--json]          project folders searched for build artifacts
                                            (found on their own, or added/removed in the app)
+          harbofly map [path] [--json]     what takes space, folder by folder (allocated
+                        [--depth N]        bytes, like the app's Map tab). No path = your
+                                           home plus your macOS temp folder. Read-only.
           harbofly version                 print version
 
         Anonymous usage stats: one event per command (name and exit status only).
