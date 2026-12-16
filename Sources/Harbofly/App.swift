@@ -11,7 +11,9 @@ import Sparkle
 enum AppInfo {
     static let name = "Harbofly"
     /// id da Window scene principal (usado também pra reconhecer a NSWindow).
-    static let mainWindowID = "main"
+    /// "main-2": a janela da 2.0 é horizontal. Com o id antigo o macOS reabria
+    /// no tamanho guardado da janela vertical (980×832 aqui) em vez do padrão.
+    static let mainWindowID = "main-2"
     /// id da janela "Discos". Cena separada porque a principal é `fixedSize()`
     /// em 470pt e uma tabela de milhares de linhas precisa de janela que estica.
     static let volumesWindowID = "volumes"
@@ -2944,8 +2946,23 @@ final class DiskScanner: ObservableObject {
 
 // MARK: - UI
 
-/// Painel ativo do popover/janela: limpeza de disco, duplicatas ou histórico.
-enum Pane { case cleaner, map, duplicates, uninstall, startup, processes, stats }
+/// Aba ativa da janela.
+enum Pane { case cleaner, map, duplicates, uninstall, startup, processes, stats, settings }
+
+/// Onde o `ContentView` está: a janela (barra lateral e abas) ou o painel rápido
+/// da barra de menu. A lógica de limpeza e as confirmações são as mesmas.
+enum ContentLayout { case window, menuBar }
+
+/// Estado que a barra de menu e a janela dividem: a aba aberta e pedidos que o
+/// painel rápido faz para a janela (abrir em Ajustes, abrir a mensagem).
+@MainActor
+final class AppRouter: ObservableObject {
+    static let shared = AppRouter()
+    @Published var pane: Pane = .cleaner
+    /// Seção para onde os Ajustes abrem rolados ("pastas", "auto").
+    @Published var settingsAnchor: String?
+    @Published var openFeedback = false
+}
 
 struct ContentView: View {
     @ObservedObject var scanner: DiskScanner
@@ -2957,8 +2974,13 @@ struct ContentView: View {
     @ObservedObject var account: AccountManager
     @ObservedObject private var hibernation = HibernationManager.shared
     @ObservedObject private var mapper = DiskMapper.shared
+    @ObservedObject private var router = AppRouter.shared
     @Environment(\.openWindow) private var openWindow
-    @State private var pane: Pane = .cleaner
+    var layout: ContentLayout = .window
+    private var pane: Pane {
+        get { router.pane }
+        nonmutating set { router.pane = newValue }
+    }
     @State private var selection = Set<UUID>()
     @State private var cleanerQuery = ""
     @State private var cleanerSort: CleanerSort = .size
@@ -2987,15 +3009,10 @@ struct ContentView: View {
     @AppStorage(Prefs.recapPromptYear) private var recapPromptYear = 0
     @State private var pixCopied = false
     @State private var showFeedback = false
-    /// Tela de Ajustes (no lugar da lista da limpeza) e a seção para onde ela
-    /// abre rolada. As pastas de projeto são lidas ao abrir a aba e os Ajustes.
-    @State private var showSettings = false
-    @State private var settingsAnchor: String?
+    /// Pastas de projeto: lidas ao abrir a janela e os Ajustes.
     @State private var projectFolders: [DevRoots.Folder] = []
     @State private var projectFoldersChanged = false
     @State private var projectFolderRefused = false
-    /// Altura do cleaner fora da lista (abas, cabeçalho, rodapé), medida.
-    @State private var cleanerChromeHeight: CGFloat = 0
     @State private var feedbackText = ""
     @State private var feedbackContact = ""
     /// Categoria do feedback: "bug" | "idea" | "other" (segmenta os insights).
@@ -3100,44 +3117,8 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            VStack(alignment: .leading, spacing: 10) {
-                paneTabs
-
-                if pane == .cleaner && showSettings {
-                    settingsView
-                } else if pane == .cleaner {
-                    header
-                    if !scanner.worktreeUndo.isEmpty { worktreeUndoBanner }
-                    if showQuickClean { quickCleanBanner }
-                    projectFoldersCard
-                    listSection
-                    autoCleanStatus
-                    if let recap = recapPromptRecap { yearRecapBanner(recap) }
-                    Divider()
-                    footer
-                } else if pane == .map {
-                    DiskMapView(mapper: mapper, targets: scanner.targets) { query in
-                        cleanerQuery = query
-                        pane = .cleaner
-                    }
-                } else if pane == .duplicates {
-                    DuplicatesView(scanner: duplicates)
-                } else if pane == .uninstall {
-                    UninstallView(scanner: uninstaller)
-                } else if pane == .startup {
-                    StartupView(scanner: startup)
-                } else if pane == .processes {
-                    DevProcessesView(manager: processes)
-                } else {
-                    StatsView(account: account, forecast: scanner.forecast, openYearRecap: { yearRecap = $0 })
-                }
-            }
-            .padding(12)
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
-                // Só na aba Limpeza, que é a que tem a lista que cede altura.
-                guard pane == .cleaner && !showSettings else { return }
-                let chrome = height - cleanerListHeight
-                if abs(chrome - cleanerChromeHeight) > 1 { cleanerChromeHeight = chrome }
+            Group {
+                if layout == .menuBar { menuPanel } else { windowLayout }
             }
             .disabled(confirming || showSupport || showFeedback || showAutoOffer || yearRecap != nil)
 
@@ -3152,20 +3133,41 @@ struct ContentView: View {
                 }
             }
         }
-        .frame(width: 470)
+        .frame(width: layout == .menuBar ? Self.menuWidth : nil)
+        .frame(minWidth: layout == .window ? Self.windowMinWidth : nil,
+               minHeight: layout == .window ? Self.windowMinHeight : nil)
         .onAppear {
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
             UserDefaults.standard.set(launchAtLogin, forKey: Prefs.loginItemOn)
-            Analytics.paneSwitched(to: "cleaner")
+            Analytics.paneSwitched(to: layout == .menuBar ? "menu" : "cleaner")
             ScanLog.record()   // o usuário abriu a janela: conta como uso (máx 1/h)
             PriceFeed.refreshIfDue()   // o app fica aberto por semanas: checa ao abrir também
             if scanner.targets.isEmpty { scanner.scan(trigger: "open") }
-            scanner.cleanerVisible = (pane == .cleaner)
             projectFolders = DevRoots.folders(home: FileManager.default.homeDirectoryForCurrentUser)
+            if layout == .window {
+                scanner.cleanerVisible = (pane == .cleaner)
+                if router.openFeedback { router.openFeedback = false; showFeedback = true }
+            } else if !processes.scannedOnce {
+                processes.scan()
+            }
+        }
+        .onDisappear {
+            if layout == .window { scanner.cleanerVisible = false }
+        }
+        .onChange(of: router.openFeedback) { _, open in
+            guard open, layout == .window else { return }
+            router.openFeedback = false
+            showFeedback = true
         }
         .onReceive(timer) { _ in scanner.scan(trigger: "timer") }
-        .onChange(of: pane) { _, p in
-            if showSettings { closeSettings() }
+        .onChange(of: pane) { old, p in
+            // A barra de menu não mostra abas: só a janela reage.
+            guard layout == .window else { return }
+            if old == .settings { rescanIfFoldersChanged() }
+            if p == .settings {
+                projectFolders = DevRoots.folders(home: FileManager.default.homeDirectoryForCurrentUser)
+                projectFolderRefused = false
+            }
             scanner.cleanerVisible = (p == .cleaner)
             let name: String
             switch p {
@@ -3176,6 +3178,7 @@ struct ContentView: View {
             case .startup: name = "startup"
             case .processes: name = "processes"
             case .stats: name = "history"
+            case .settings: name = "settings"
             }
             Analytics.paneSwitched(to: name)     // tempo em cada aba
             if p == .duplicates { Analytics.featureUsed("duplicates") }
@@ -3609,24 +3612,23 @@ struct ContentView: View {
 
     // MARK: pastas de projeto
 
-    /// Abre os Ajustes, rolados até `anchor` ("pastas", "auto") se pedido.
+    /// Abre os Ajustes, rolados até `anchor` ("pastas", "auto") se pedido. Da
+    /// barra de menu, abre a janela já nos Ajustes.
     private func openSettings(_ anchor: String? = nil) {
-        projectFolders = DevRoots.folders(home: FileManager.default.homeDirectoryForCurrentUser)
-        projectFoldersChanged = false
-        projectFolderRefused = false
-        settingsAnchor = anchor
-        showSettings = true
+        router.settingsAnchor = anchor
         Analytics.uiChanged(kind: "settings", value: anchor ?? "opened")
+        open(.settings)
+    }
+
+    /// Leva a janela para `target`; da barra de menu, abre a janela antes.
+    private func open(_ target: Pane) {
+        pane = target
+        if layout == .menuBar { openMainWindow() }
     }
 
     private func reloadProjectFolders() {
         projectFolders = DevRoots.folders(home: FileManager.default.homeDirectoryForCurrentUser)
         projectFoldersChanged = true
-    }
-
-    private func closeSettings() {
-        showSettings = false
-        rescanIfFoldersChanged()
     }
 
     /// Se as pastas de projeto mudaram, varre de novo para os itens refletirem.
@@ -3702,7 +3704,7 @@ struct ContentView: View {
     private var autoCleanConfig: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Text(L10n.autoCleanWhenLabel).font(.caption).foregroundStyle(.secondary)
+                Text(L10n.autoCleanWhenLabel).font(.caption).foregroundStyle(.secondary).fixedSize()
                 Picker("", selection: $autoCleanTrigger) {
                     Text(L10n.autoCleanEndOfDay).tag("daily")
                     Text(L10n.autoCleanStartOfDay).tag("startofday")
@@ -3713,6 +3715,7 @@ struct ContentView: View {
                 .labelsHidden().pickerStyle(.menu).fixedSize()
 
                 Text(L10n.autoCleanMinLabel).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize()
                     .padding(.leading, 6)
                 Picker("", selection: $autoCleanMinBytes) {
                     Text("500 MB").tag(500_000_000)
@@ -3764,42 +3767,20 @@ struct ContentView: View {
         }.joined(separator: "\n")
     }
 
-    /// Espaço livre em destaque e quanto dá para recuperar; varrer de novo,
-    /// Ajustes e abrir em janela ficam em botões pequenos no topo.
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                if let d = scanner.lastScan {
-                    Text(L10n.updatedAt(d.formatted(date: .omitted, time: .shortened)))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if scanner.scanning || scanner.deleting || scanner.scanProgress != nil {
-                    ProgressView().controlSize(.small)
-                }
-                // Enquanto o scan roda (inclusive depois que o watchdog liberou a UI),
-                // diz que a lista ainda pode mudar, em vez de parecer concluída.
-                if let p = scanner.scanProgress, p.total > 0 {
-                    Text(L10n.scanProgress(done: p.done, total: p.total))
-                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer()
-                headerButton("arrow.clockwise", help: L10n.rescan) { scanner.scan(trigger: "button") }
-                    .disabled(scanner.scanning || scanner.deleting)
-                headerButton("gearshape", help: L10n.settingsTitle) { openSettings() }
-                headerButton("macwindow", help: L10n.openInWindow) { openMainWindow() }
-            }
-            HStack(alignment: .lastTextBaseline, spacing: 6) {
-                Text(fmt(scanner.freeBytes)).font(.system(size: 26, weight: .bold)).monospacedDigit()
-                Text(L10n.freeOfShort(fmt(scanner.totalBytes))).font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                VStack(alignment: .trailing, spacing: 0) {
-                    Text(fmt(reclaimable)).font(.headline).monospacedDigit()
-                        .foregroundStyle(reclaimable > 0 ? .green : .secondary)
-                    Text(L10n.canRecover).font(.caption2).foregroundStyle(.secondary)
-                }
-            }
+    /// Espaço livre em destaque, a barra do disco e quanto dá para recuperar.
+    /// Na barra lateral da janela e no painel da barra de menu.
+    private func diskSummary(big: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(fmt(scanner.freeBytes)).font(.system(size: big, weight: .bold)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.7)
+            Text(L10n.freeOfShort(fmt(scanner.totalBytes))).font(.caption).foregroundStyle(.secondary)
             ProgressView(value: 1 - freeRatio)
                 .tint(freeRatio < 0.1 ? .red : (freeRatio < 0.2 ? .orange : .accentColor))
+            HStack(spacing: 4) {
+                Text(fmt(reclaimable)).font(.caption.bold()).monospacedDigit()
+                Text(L10n.canRecover).font(.caption)
+            }
+            .foregroundStyle(reclaimable > 0 ? .green : .secondary)
             if hibernation.busyPath != nil {
                 Label(L10n.hibernating, systemImage: "archivebox")
                     .font(.caption2).foregroundStyle(.secondary)
@@ -3809,6 +3790,7 @@ struct ContentView: View {
             if case .filling(let days, _) = scanner.forecast, days <= DiskForecast.headerDays {
                 Text(L10n.forecastHeader(days: days))
                     .font(.caption2).foregroundStyle(days < DiskForecast.notifyDays ? .orange : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -3877,7 +3859,7 @@ struct ContentView: View {
                     }
                     .padding(.trailing, 4)
                 }
-                .frame(height: cleanerListHeight)
+                .frame(maxHeight: .infinity)
             }
         }
     }
@@ -4075,23 +4057,13 @@ struct ContentView: View {
     private var safeBytes: Int64 { safeTargets.reduce(0) { $0 + $1.bytes } }
 
     static let quickCleanListHeight: CGFloat = 170
-    static let cleanerListIdealHeight: CGFloat = 440
-    static let cleanerListMinHeight: CGFloat = 200
-    /// Barra de título da janela (ou a seta do popover) e uma folga acima do Dock.
-    static let screenMargin: CGFloat = 44
-
-    /// Altura da lista do cleaner. A janela mede o conteúdo (fixedSize), então
-    /// sem teto ela passava da área útil da tela: com o auto-clean ligado e a
-    /// linha de pastas de projeto, 1059 pt numa tela de 1007 (medido em
-    /// 2026-12-16), com o rodapé atrás do Dock. A lista cede o que faltar.
-    /// A faixa de limpeza rápida ocupa ~70pt: a lista também cede essa altura.
-    private var cleanerListHeight: CGFloat {
-        let ideal = Self.cleanerListIdealHeight - (showQuickClean ? 70 : 0)
-            - (showQuickClean && quickCleanListOpen ? Self.quickCleanListHeight : 0)
-        guard cleanerChromeHeight > 0, let screen = NSScreen.main?.visibleFrame.height else { return ideal }
-        let fit = screen - cleanerChromeHeight - Self.screenMargin
-        return max(min(ideal, fit), min(ideal, Self.cleanerListMinHeight))
-    }
+    /// Janela: a barra lateral mais a lista com o caminho inteiro de cada item.
+    static let windowMinWidth: CGFloat = 1040
+    static let windowMinHeight: CGFloat = 640
+    static let windowDefaultSize = CGSize(width: 1120, height: 720)
+    static let sidebarWidth: CGFloat = 210
+    static let inspectorWidth: CGFloat = 290
+    static let menuWidth: CGFloat = 360
 
     /// Recap a convidar na aba de limpeza: de 15/dez a 31/jan, uma vez por ano,
     /// e só se houver limpeza no ano.
@@ -4657,47 +4629,239 @@ struct ContentView: View {
         }
     }
 
-    // MARK: repaginação 1.19: abas, pastas de projeto, Ajustes
+    // MARK: janela (2.0): barra lateral, abas e painel da barra de menu
 
-    /// Abas com ícone e nome: sete nomes num controle segmentado ficavam apertados.
-    private var paneTabs: some View {
-        let tabs: [(Pane, String, String)] = [
-            (.cleaner, L10n.paneCleaner, "sparkles"),
-            (.map, L10n.paneMap, "chart.pie"),
-            (.duplicates, L10n.paneDuplicates, "doc.on.doc"),
-            (.uninstall, L10n.paneUninstall, "square.grid.2x2"),
-            (.startup, L10n.paneStartup, "power"),
-            (.processes, L10n.paneProcesses, "waveform.path.ecg"),
-            (.stats, L10n.paneStats, "clock.arrow.circlepath"),
-        ]
-        return HStack(spacing: 2) {
-            ForEach(tabs, id: \.0) { item in
-                let on = pane == item.0
-                Button { pane = item.0 } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: item.2).font(.system(size: 15, weight: on ? .semibold : .regular))
-                        Text(item.1).font(.system(size: 10, weight: on ? .semibold : .regular))
-                            .lineLimit(1).minimumScaleFactor(0.7)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5)
-                    .foregroundStyle(on ? Color.primary : Color.secondary)
-                    .background(on ? Color.primary.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(on ? .isSelected : [])
+    private var windowLayout: some View {
+        HStack(spacing: 0) {
+            sidebar.frame(width: Self.sidebarWidth)
+            Divider()
+            VStack(spacing: 0) {
+                windowToolbar
+                Divider()
+                paneContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
     }
 
-    private func headerButton(_ icon: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).font(.system(size: 11, weight: .medium)).frame(width: 18, height: 14)
+    private static let navItems: [(Pane, String)] = [
+        (.cleaner, "sparkles"), (.map, "chart.pie"), (.duplicates, "doc.on.doc"),
+        (.uninstall, "square.grid.2x2"), (.startup, "power"),
+        (.processes, "waveform.path.ecg"), (.stats, "clock.arrow.circlepath"),
+    ]
+
+    private func paneTitle(_ p: Pane) -> String {
+        switch p {
+        case .cleaner: return L10n.paneCleaner
+        case .map: return L10n.paneMap
+        case .duplicates: return L10n.paneDuplicates
+        case .uninstall: return L10n.paneUninstall
+        case .startup: return L10n.paneStartup
+        case .processes: return L10n.paneProcesses
+        case .stats: return L10n.paneStats
+        case .settings: return L10n.settingsTitle
         }
-        .buttonStyle(.bordered).controlSize(.small)
-        .help(help)
-        .accessibilityLabel(help)
+    }
+
+    /// Disco no topo, as abas, e embaixo Ajustes e a pergunta de feedback.
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            diskSummary(big: 22)
+                .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 12)
+            ForEach(Self.navItems, id: \.0) { item in
+                navButton(item.0, icon: item.1,
+                          badge: item.0 == .cleaner && !scanner.targets.isEmpty ? "\(scanner.targets.count)"
+                              : item.0 == .processes && !processes.items.isEmpty ? "\(processes.items.count)" : nil)
+            }
+            Spacer(minLength: 8)
+            Divider().padding(.bottom, 4)
+            navButton(.settings, icon: "gearshape", badge: nil)
+            Button {
+                Analytics.feedbackOpened(from: "sidebar")
+                showFeedback = true
+            } label: {
+                Label(L10n.feedbackCta, systemImage: "bubble.left")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 6).padding(.horizontal, 10)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).foregroundStyle(.teal)
+        }
+        .padding(10)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color.primary.opacity(0.04))
+    }
+
+    private func navButton(_ target: Pane, icon: String, badge: String?) -> some View {
+        let on = pane == target
+        return Button { pane = target } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon).frame(width: 18)
+                Text(paneTitle(target)).lineLimit(1)
+                Spacer(minLength: 4)
+                if let badge {
+                    Text(badge).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            .font(.system(size: 13, weight: on ? .semibold : .regular))
+            .padding(.vertical, 6).padding(.horizontal, 10)
+            .background(on ? Color.primary.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(on ? Color.primary : Color.primary.opacity(0.85))
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private var windowToolbar: some View {
+        HStack(spacing: 10) {
+            Text(paneTitle(pane)).font(.title2.bold())
+            if pane == .cleaner {
+                if let d = scanner.lastScan {
+                    Text(L10n.updatedAt(d.formatted(date: .omitted, time: .shortened)))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if scanner.scanning || scanner.deleting || scanner.scanProgress != nil {
+                    ProgressView().controlSize(.small)
+                }
+                // Enquanto o scan roda (inclusive depois que o watchdog liberou a UI),
+                // diz que a lista ainda pode mudar, em vez de parecer concluída.
+                if let p = scanner.scanProgress, p.total > 0 {
+                    Text(L10n.scanProgress(done: p.done, total: p.total))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer()
+            if pane == .cleaner {
+                Button { scanner.scan(trigger: "button") } label: {
+                    Label(L10n.rescan, systemImage: "arrow.clockwise")
+                }
+                .disabled(scanner.scanning || scanner.deleting)
+            }
+        }
+        .padding(.horizontal, 20).padding(.vertical, 12)
+    }
+
+    @ViewBuilder
+    private var paneContent: some View {
+        switch pane {
+        case .cleaner: cleanerWindow
+        case .map:
+            DiskMapView(mapper: mapper, targets: scanner.targets, wide: true) { query in
+                cleanerQuery = query
+                pane = .cleaner
+            }
+            .padding(20)
+        case .duplicates: DuplicatesView(scanner: duplicates).padding(20)
+        case .uninstall: UninstallView(scanner: uninstaller).padding(20)
+        case .startup: StartupView(scanner: startup).padding(20)
+        case .processes: DevProcessesView(manager: processes).padding(20)
+        case .stats:
+            StatsView(account: account, forecast: scanner.forecast, openYearRecap: { yearRecap = $0 })
+                .padding(20)
+        case .settings: settingsWindow
+        }
+    }
+
+    /// A lista com o caminho inteiro de cada item à esquerda; à direita, o que
+    /// dá para fazer agora (liberar o seguro, pastas de projeto, automático).
+    private var cleanerWindow: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 0) {
+                VStack(alignment: .leading, spacing: 8) { listSection }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !scanner.worktreeUndo.isEmpty { worktreeUndoBanner }
+                        if showQuickClean { quickCleanBanner }
+                        projectFoldersCard
+                        autoCleanStatus
+                            .padding(10)
+                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+                        if let recap = recapPromptRecap { yearRecapBanner(recap) }
+                    }
+                    .padding(16)
+                }
+                .frame(width: Self.inspectorWidth)
+            }
+            Divider()
+            footer.padding(.horizontal, 16).padding(.vertical, 10)
+        }
+    }
+
+    /// Barra de menu: o essencial num relance. O app completo fica na janela.
+    private var menuPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Text(AppInfo.name).font(.headline)
+                Spacer()
+                if scanner.scanning || scanner.deleting || scanner.scanProgress != nil {
+                    ProgressView().controlSize(.small)
+                }
+                if let d = scanner.lastScan {
+                    Text(L10n.updatedAt(d.formatted(date: .omitted, time: .shortened)))
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            diskSummary(big: 26)
+            if scanner.deleting {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(L10n.cleaningProgress(done: scanner.deletingDone, total: scanner.deletingTotal))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else if showQuickClean {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(L10n.quickCleanTitle(fmt(safeBytes))).font(.callout.bold())
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        Analytics.quickClean("clicked")
+                        selection = Set(safeTargets.map { $0.id })
+                        startDeleteConfirmation(source: .quick)
+                    } label: {
+                        Text(L10n.quickCleanButton(fmt(safeBytes))).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).tint(.green)
+                }
+                .padding(10)
+                .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.green.opacity(0.35)))
+            }
+            if !processes.items.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform.path.ecg").foregroundStyle(.orange)
+                    Text(L10n.menuRunning(count: processes.items.count,
+                                          size: fmt(processes.items.reduce(Int64(0)) { $0 + $1.footprint })))
+                        .font(.caption).lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button(L10n.menuSee) { open(.processes) }.buttonStyle(.link).font(.caption)
+                }
+            }
+            autoCleanStatus
+            Button {
+                Analytics.uiChanged(kind: "menu", value: "open_window")
+                open(.cleaner)
+            } label: {
+                Text(L10n.menuOpenApp).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent).tint(.teal).controlSize(.large)
+            Divider()
+            HStack(spacing: 12) {
+                Button(L10n.settingsTitle) { openSettings() }.buttonStyle(.link)
+                Button(L10n.feedbackCta) {
+                    Analytics.feedbackOpened(from: "menu")
+                    router.openFeedback = true
+                    openMainWindow()
+                }
+                .buttonStyle(.link)
+                Spacer()
+                Button(L10n.quit) { NSApp.terminate(nil) }
+            }
+            .font(.caption)
+        }
+        .padding(14)
     }
 
     private func tildePath(_ path: String) -> String {
@@ -4717,7 +4881,12 @@ struct ContentView: View {
                     .frame(width: 28, height: 28)
                     .background(Color.teal.opacity(0.15), in: RoundedRectangle(cornerRadius: 7))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.projectFoldersLabel).font(.callout.bold())
+                    HStack {
+                        Text(L10n.projectFoldersLabel).font(.callout.bold())
+                        Spacer()
+                        Button(L10n.projectFoldersManage) { openSettings("pastas") }
+                            .buttonStyle(.link).font(.caption)
+                    }
                     Text(L10n.projectFoldersCardText(searched.count))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -4732,15 +4901,10 @@ struct ContentView: View {
                 Text(L10n.projectFolderRefused).font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
-                Button { addProjectFolderFromCard() } label: {
-                    Label(L10n.projectFoldersEdit, systemImage: "plus")
-                }
-                .buttonStyle(.borderedProminent).tint(.teal)
-                Spacer()
-                Button(L10n.projectFoldersManage) { openSettings("pastas") }
-                    .buttonStyle(.link).font(.caption)
+            Button { addProjectFolderFromCard() } label: {
+                Label(L10n.projectFoldersEdit, systemImage: "plus").frame(maxWidth: .infinity)
             }
+            .buttonStyle(.borderedProminent).tint(.teal)
         }
         .padding(10)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
@@ -4778,19 +4942,11 @@ struct ContentView: View {
         return text
     }
 
-    /// Tudo o que antes enchia o rodapé da limpeza, em seções.
-    private var settingsView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Button { closeSettings() } label: {
-                    Label(L10n.paneCleaner, systemImage: "chevron.left")
-                }
-                .buttonStyle(.plain).foregroundStyle(Color.accentColor)
-                Text(L10n.settingsTitle).font(.headline)
-                Spacer()
-            }
-            ScrollViewReader { proxy in
-                ScrollView {
+    /// Ajustes na janela: duas colunas, tudo à vista sem rolar numa tela comum.
+    private var settingsWindow: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                HStack(alignment: .top, spacing: 20) {
                     VStack(alignment: .leading, spacing: 16) {
                         settingsSection(L10n.projectFoldersLabel) {
                             Text(L10n.projectFoldersSubtitle)
@@ -4816,6 +4972,9 @@ struct ContentView: View {
                             if autoCleanEnabled { autoCleanConfig }
                         }
                         .id("auto")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    VStack(alignment: .leading, spacing: 16) {
                         settingsSection(L10n.settingsAlerts) {
                             HStack(spacing: 6) {
                                 Toggle(L10n.notifyBelow, isOn: $notifyEnabled).toggleStyle(.checkbox)
@@ -4894,22 +5053,20 @@ struct ContentView: View {
                             Button(L10n.quit) { NSApp.terminate(nil) }
                         }
                     }
-                    .padding(.trailing, 6)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
-                .onAppear {
-                    if let a = settingsAnchor { proxy.scrollTo(a, anchor: .top) }
-                }
+                .padding(20)
             }
-            .frame(height: settingsHeight)
+            .onAppear { scrollToAnchor(proxy) }
+            .onChange(of: router.settingsAnchor) { _, _ in scrollToAnchor(proxy) }
         }
     }
 
-    /// Alta o bastante para quase tudo caber sem rolar, sem passar do Dock.
-    private var settingsHeight: CGFloat {
-        let screen = NSScreen.main?.visibleFrame.height ?? 800
-        return max(Self.cleanerListMinHeight, min(Self.settingsIdealHeight, screen - 200))
+    private func scrollToAnchor(_ proxy: ScrollViewProxy) {
+        guard let a = router.settingsAnchor else { return }
+        proxy.scrollTo(a, anchor: .top)
+        router.settingsAnchor = nil
     }
-    private static let settingsIdealHeight: CGFloat = 640
 
     private func settingsSection<Content: View>(_ title: String,
                                                 @ViewBuilder content: () -> Content) -> some View {
@@ -5153,19 +5310,21 @@ struct HarboflyApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            ContentView(scanner: scanner, updater: updater, duplicates: duplicates, uninstaller: uninstaller, startup: startup, processes: processes, account: account)
+            ContentView(scanner: scanner, updater: updater, duplicates: duplicates, uninstaller: uninstaller, startup: startup, processes: processes, account: account, layout: .menuBar)
         } label: {
             MenuBarLabel(scanner: scanner)
         }
         .menuBarExtraStyle(.window)
 
         Window(AppInfo.name, id: AppInfo.mainWindowID) {
-            // A janela acompanha a altura de cada aba (.contentSize + fixedSize):
-            // abas mais baixas que a Limpeza não deixam um vão vazio embaixo.
-            ContentView(scanner: scanner, updater: updater, duplicates: duplicates, uninstaller: uninstaller, startup: startup, processes: processes, account: account)
-                .fixedSize()
+            // Tamanho da janela, não do conteúdo: trocar de aba não redimensiona
+            // mais. Com .fixedSize() e .contentSize juntos, cada aba de altura
+            // diferente deixava um vão e uma sombra errada por um instante
+            // (issue #1, siepmann).
+            ContentView(scanner: scanner, updater: updater, duplicates: duplicates, uninstaller: uninstaller, startup: startup, processes: processes, account: account, layout: .window)
         }
-        .windowResizability(.contentSize)
+        .defaultSize(ContentView.windowDefaultSize)
+        .windowResizability(.contentMinSize)
 
         // Janela "Discos": redimensionável de propósito — aqui a lista pode ter
         // dezenas de milhares de linhas.

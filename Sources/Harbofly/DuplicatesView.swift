@@ -185,7 +185,7 @@ struct DuplicatesView: View {
                     }
                     .padding(.trailing, 4)
                 }
-                .frame(height: 360)
+                .frame(minHeight: 240, maxHeight: .infinity)
             }
         }
     }

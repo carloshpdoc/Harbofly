@@ -43,7 +43,7 @@ struct DevProcessesView: View {
                     }
                     .padding(.trailing, 4)
                 }
-                .frame(height: 440)
+                .frame(minHeight: 240, maxHeight: .infinity)
             }
             Divider()
             HStack {

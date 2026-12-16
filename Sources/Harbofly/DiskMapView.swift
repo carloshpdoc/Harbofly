@@ -177,6 +177,8 @@ struct DiskMapView: View {
     @ObservedObject var mapper: DiskMapper
     let targets: [CleanTarget]
     /// Abre a aba Limpeza buscando por este texto.
+    /// Na janela larga: pizza grande à esquerda, detalhe e lista à direita.
+    var wide = false
     let showInCleaner: (String) -> Void
 
     /// Caminho da pasta no centro (nil = a raiz).
@@ -188,8 +190,8 @@ struct DiskMapView: View {
     @State private var known = MapKnowledge()
 
     private enum Hover: Equatable { case center, segment(MapSegment), row(String) }
-    private static let chartSize: CGFloat = 300
-    private static let listRows = 12
+    private var chartSide: CGFloat { wide ? 440 : 300 }
+    private var listRows: Int { wide ? 24 : 12 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -197,12 +199,30 @@ struct DiskMapView: View {
             if let root = mapper.root {
                 let center = root.find(focus ?? root.path) ?? root
                 breadcrumb(root, center)
-                chart(center).frame(maxWidth: .infinity)
-                detail(root, center)
-                legend
-                Divider()
-                childrenList(center)
-                notMeasured(root)
+                if wide {
+                    HStack(alignment: .top, spacing: 24) {
+                        VStack(spacing: 14) {
+                            chart(center)
+                            legend
+                        }
+                        .frame(width: chartSide + 20)
+                        VStack(alignment: .leading, spacing: 10) {
+                            detail(root, center)
+                            Divider()
+                            childrenList(center)
+                            notMeasured(root)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
+                    .frame(maxHeight: .infinity, alignment: .top)
+                } else {
+                    chart(center).frame(maxWidth: .infinity)
+                    detail(root, center)
+                    legend
+                    Divider()
+                    childrenList(center)
+                    notMeasured(root)
+                }
             } else {
                 VStack(spacing: 8) {
                     ProgressView()
@@ -296,7 +316,7 @@ struct DiskMapView: View {
     }
 
     private func chart(_ center: MapNode) -> some View {
-        let size = CGSize(width: Self.chartSize, height: Self.chartSize)
+        let size = CGSize(width: chartSide, height: chartSide)
         let hoverID: String? = { if case .segment(let s)? = hovered { return s.id }; return nil }()
         let rowPath: String? = { if case .row(let p)? = hovered { return p }; return nil }()
         return ZStack {
@@ -413,7 +433,7 @@ struct DiskMapView: View {
 
     /// Os maiores itens da pasta do centro, com o mesmo destaque do gráfico.
     private func childrenList(_ center: MapNode) -> some View {
-        let kids = Array(center.children.filter { $0.bytes > 0 }.prefix(Self.listRows))
+        let kids = Array(center.children.filter { $0.bytes > 0 }.prefix(listRows))
         return ScrollView {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(kids) { n in
@@ -448,7 +468,8 @@ struct DiskMapView: View {
                 }
             }
         }
-        .frame(height: 170)
+        .frame(height: wide ? nil : 170)
+        .frame(maxHeight: wide ? .infinity : nil)
     }
 
     /// Pastas que ficaram fora da conta, uma linha por motivo.

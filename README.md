@@ -8,6 +8,8 @@
 
 A macOS menu-bar app that **finds on its own** what's eating your disk and lets you clean it in one click, with zero path configuration.
 
+Since 2.0 it has two faces: a **quick panel in the menu bar** (free space, "free X GB safely" in one click, dev processes still running, auto-clean) and a **wide window** with a sidebar (Cleanup, Map, Duplicates, Apps, Startup, Running, History and Settings), where each item shows its full path and the safe actions sit in a panel next to the list.
+
 It was born from a real pain: an iOS/Android dev Mac piles up tens of GB of build artifacts and caches (`build/`, `.build/`, `node_modules/`, `DerivedData`, SPM/Homebrew/Yarn/pip caches…) that nobody remembers to clean. Harbofly scans those places automatically, shows how much you can recover, and groups everything by risk level, and, by default, **sends it all to the Trash** (so you can restore it).
 
 Free · Open source · Apple-notarized · Privacy-first (anonymous analytics, no account, no personal data).

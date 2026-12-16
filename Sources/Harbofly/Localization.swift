@@ -585,6 +585,10 @@ struct L {
     var paneProcesses: String { s("Em execução", "Running", es: "En ejecución", fr: "En cours", de: "Laufend", zh: "运行中", ko: "실행 중") }
     // Aba Mapa (1.19): gráfico de pizza do espaço da home.
     // Repaginação da 1.19: tela de Ajustes, cabeçalho e cartão de pastas de projeto.
+    // Painel da barra de menu (2.0).
+    var menuOpenApp: String { s("Abrir o Harbofly", "Open Harbofly", es: "Abrir Harbofly", fr: "Ouvrir Harbofly", de: "Harbofly öffnen", zh: "打开 Harbofly", ko: "Harbofly 열기") }
+    var menuSee: String { s("Ver", "See", es: "Ver", fr: "Voir", de: "Ansehen", zh: "查看", ko: "보기") }
+    func menuRunning(count: Int, size: String) -> String { s("\(count) processos de dev rodando, \(size)", "\(count) dev processes running, \(size)", es: "\(count) procesos de dev en ejecución, \(size)", fr: "\(count) processus de dev en cours, \(size)", de: "\(count) Dev-Prozesse laufen, \(size)", zh: "\(count) 个开发进程在运行，\(size)", ko: "개발 프로세스 \(count)개 실행 중, \(size)") }
     var settingsTitle: String { s("Ajustes", "Settings", es: "Ajustes", fr: "Réglages", de: "Einstellungen", zh: "设置", ko: "설정") }
     var settingsAutoClean: String { s("Limpeza automática", "Auto-clean", es: "Limpieza automática", fr: "Nettoyage automatique", de: "Automatisches Aufräumen", zh: "自动清理", ko: "자동 정리") }
     var settingsAlerts: String { s("Avisos", "Alerts", es: "Avisos", fr: "Alertes", de: "Hinweise", zh: "提醒", ko: "알림") }

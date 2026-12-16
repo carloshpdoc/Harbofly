@@ -8,6 +8,8 @@
 
 App de barra de menu pro macOS que **descobre sozinho** o que está ocupando seu disco e deixa você limpar com um clique, sem configurar path nenhum.
 
+Desde a 2.0 ele tem duas caras: um **painel rápido na barra de menu** (espaço livre, "liberar X GB com segurança" num clique, processos de dev ainda rodando, limpeza automática) e uma **janela larga** com barra lateral (Limpeza, Mapa, Duplicatas, Apps, Início, Em execução, Histórico e Ajustes), em que cada item mostra o caminho inteiro e as ações seguras ficam num painel ao lado da lista.
+
 Nasceu de uma dor real: um Mac de dev iOS/Android acumula dezenas de GB em build artifacts e caches (`build/`, `.build/`, `node_modules/`, `DerivedData`, caches de SPM/Homebrew/Yarn/pip…) que ninguém lembra de limpar. O Harbofly varre esses lugares automaticamente, mostra quanto dá pra recuperar e organiza por nível de risco, e, por padrão, **manda tudo pra Lixeira** (dá pra restaurar).
 
 Grátis · Open source · Notarizado pela Apple · Foco em privacidade (analytics anônimo, sem conta, sem dado pessoal).
