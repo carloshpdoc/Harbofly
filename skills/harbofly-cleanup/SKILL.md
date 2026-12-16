@@ -39,7 +39,7 @@ matches the installed version.
 - Build artifacts come from the user's project folders: `~/Development` plus
   folders detected by what is inside them (or added/removed in the app).
   `harbofly roots --json` lists them; if a project the user mentions is not
-  covered, tell them to add its folder in the app (Project folders → Edit…).
+  covered, tell them to add its folder in the app (Add project folders…).
 - **Docker space is intentionally skipped** by the CLI (prune is irreversible).
 - `dups --permanent` is the one destructive path — it bypasses the Trash.
   Treat it as delete-forever and require explicit confirmation.

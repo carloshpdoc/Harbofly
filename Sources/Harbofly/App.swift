@@ -4699,10 +4699,9 @@ struct ContentView: View {
             }
             if autoCleanEnabled { autoCleanConfig }
             HStack(spacing: 6) {
-                Text(L10n.projectFoldersLabel)
-                Spacer()
                 Button(L10n.projectFoldersEdit) { openProjectFolders() }
                     .buttonStyle(.plain).foregroundStyle(.blue)
+                Spacer()
             }
             .help(L10n.projectFoldersSubtitle)
             HStack {
