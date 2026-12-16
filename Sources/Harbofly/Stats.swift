@@ -139,16 +139,16 @@ enum SizeLog {
         "company.thebrowser.Browser", "net.imput.helium", "com.spotify.client",
         // 1.18.2: sobras em pastas temporárias
         "TempClaude", "TempXcode", "TempTests", "TempRuntime", "TempLog", "TempOther",
-        // 1.18.4: cache do sandbox do Cursor e versões do agente do app Cursor
+        // 1.19.0: cache do sandbox do Cursor e versões do agente do app Cursor
         "TempCursor", "CursorAgentApp",
     ]
     /// Mesma ideia pra categorias de nome dinâmico (uma por app ou runtime).
     static let versionedPrefixes: [String] = ["appsupport:", "runtime:"]
-    /// Build artifacts passaram a ser procurados em mais pastas na 1.18.4
+    /// Build artifacts passaram a ser procurados em mais pastas na 1.19.0
     /// (DevRoots, e o `target` do cargo mais fundo): uma medição de antes não
     /// serve de base, senão o `target` de um projeto fora de ~/Development
     /// pareceria ter aparecido do nada.
-    static let artifactScopeKey = "artifacts:1.18.4"
+    static let artifactScopeKey = "artifacts:1.19.0"
 
     /// Chave de versão da categoria (ela mesma ou o prefixo), ou nil se a
     /// categoria sempre foi medida.

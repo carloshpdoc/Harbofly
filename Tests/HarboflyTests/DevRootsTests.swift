@@ -1,7 +1,7 @@
 import XCTest
 @testable import Harbofly
 
-/// Pastas de projeto e a busca de build artifacts nelas (1.18.4): um projeto Rust
+/// Pastas de projeto e a busca de build artifacts nelas (1.19.0): um projeto Rust
 /// com 44 GB de `target` fora de `~/Development` não aparecia no app.
 final class DevRootsTests: XCTestCase {
     private var home: URL!
@@ -137,7 +137,7 @@ final class DevRootsTests: XCTestCase {
         ])
     }
 
-    /// Revisão 1.18.4 (F1): `build` não exige marcador, então numa pasta de trabalho
+    /// Revisão 1.19.0 (F1): `build` não exige marcador, então numa pasta de trabalho
     /// com um projeto qualquer, `obra-casa/build/` (fotos) virava seguro. Agora o
     /// artifact tem de estar dentro de um projeto.
     func testArtifactMustBeInsideAProject() throws {
@@ -151,7 +151,7 @@ final class DevRootsTests: XCTestCase {
         XCTAssertEqual(found, ["Trabalho/mono/pkg/lib/__pycache__", "Trabalho/site/build"])
     }
 
-    /// Revisão 1.18.4: `build/` com arquivo versionado é código do projeto (recursos
+    /// Revisão 1.19.0: `build/` com arquivo versionado é código do projeto (recursos
     /// do electron-builder, `vendor/` do Go commitado), não build.
     func testTrackedFolderIsNotAnArtifact() throws {
         let repo = dir("app")
@@ -170,7 +170,7 @@ final class DevRootsTests: XCTestCase {
         XCTAssertFalse(DiskScanner.hasTrackedFiles(dir("Projects/fora-de-repo")))
     }
 
-    /// Revisão 1.18.4 (F2): tirar uma pasta da busca tira tudo dentro dela, mesmo
+    /// Revisão 1.19.0 (F2): tirar uma pasta da busca tira tudo dentro dela, mesmo
     /// quando a pasta-mãe vira pasta de projetos; e ela continua na lista.
     func testExcludedFolderStaysOutWithItsSubtree() throws {
         defaults = TestDefaults.make("devroots")
@@ -192,7 +192,7 @@ final class DevRootsTests: XCTestCase {
                                                DevRoots.excludedPaths(defaults)))
     }
 
-    /// Revisão 1.18.4 (F3): a home inteira, a Library e pastas escondidas da home
+    /// Revisão 1.19.0 (F3): a home inteira, a Library e pastas escondidas da home
     /// não entram (levariam ~/.gradle e os node_modules das extensões do editor).
     func testUserCannotAddHomeLibraryOrHiddenFolders() throws {
         defaults = TestDefaults.make("devroots")
@@ -209,7 +209,7 @@ final class DevRootsTests: XCTestCase {
         XCTAssertEqual(DevRoots.existing(home: home, defaults: defaults).map(\.lastPathComponent), ["code"])
     }
 
-    /// Revisão 1.18.4 (F4): pasta de nuvem com sufixo (`Dropbox (Pessoal)`) não é detectada.
+    /// Revisão 1.19.0 (F4): pasta de nuvem com sufixo (`Dropbox (Pessoal)`) não é detectada.
     func testCloudFoldersAreSkippedByPrefix() throws {
         defaults = TestDefaults.make("devroots")
         defer { TestDefaults.clear(defaults, "devroots") }

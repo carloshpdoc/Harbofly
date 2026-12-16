@@ -37,7 +37,7 @@ final class DevVersionsTests: XCTestCase {
         XCTAssertEqual(DevVersions.agentVersionsToOffer(installed: installed, inUse: inUse), ["2026.11.20-x"])
     }
 
-    /// Revisão 1.18.4 (F5): sem a ativa identificada pelo link, um daemon antigo
+    /// Revisão 1.19.0 (F5): sem a ativa identificada pelo link, um daemon antigo
     /// rodando não pode fazer as vezes dela (a ativa de verdade seria oferecida).
     func testRunningVersionNeverStandsInForTheActiveOne() {
         let installed = ["A", "B", "C"]
