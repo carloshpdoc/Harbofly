@@ -94,6 +94,7 @@ struct DevProcessesView: View {
             Spacer()
             if item.footprint > 0 {
                 Text(fmt(item.footprint)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    .help(L10n.procMemoryHelp)
             }
             if busy {
                 ProgressView().controlSize(.small)
@@ -123,6 +124,7 @@ struct DevProcessesView: View {
         var parts: [String] = [L10n.procKind(i.kind)]
         if !i.ports.isEmpty { parts.append(i.ports.map { ":\($0)" }.joined(separator: " ")) }
         if i.ageSeconds >= 3_600 { parts.append(L10n.procAge(ageText(i.ageSeconds))) }
+        if i.processCount > 1 { parts.append(L10n.procTreeMemory(own: fmt(i.ownFootprint), children: i.processCount - 1)) }
         return parts.joined(separator: " · ")
     }
 

@@ -26,6 +26,8 @@ import Foundation
 ///   usado ou tem arquivo aberto, não mexe. E vai sempre para a Lixeira.
 /// - Pasta grande mas ativa (ex.: `claude-501`, que tem a sessão aberta agora)
 ///   não some da lista: desce até `maxDepth` níveis e lista as subpastas paradas.
+///   O mesmo vale para o `cursor-sandbox-cache` do Cursor Agent: cada sessão
+///   cria uma pasta nova lá dentro e abandona a anterior.
 enum TempFiles {
     /// Parado há pelo menos 1 dia.
     static let minIdle: TimeInterval = 86_400
@@ -38,6 +40,17 @@ enum TempFiles {
     /// houver mudança), e um repo de outro sistema pode ter trabalho não salvo.
     static let vcsMarkers: Set<String> = [".git", ".hg", ".svn", ".jj"]
     static func isVCS(_ name: String) -> Bool { vcsMarkers.contains(name) || name.hasSuffix(".git") }
+
+    /// Repo bare com qualquer nome (`git clone --bare x copia`): `HEAD` + `objects/`
+    /// + `refs/`, o mesmo que o git confere para reconhecer um repo.
+    static func isBareRepo(_ url: URL) -> Bool {
+        var st = stat()
+        guard lstat(url.appendingPathComponent("HEAD").path, &st) == 0, st.st_mode & S_IFMT != S_IFDIR else { return false }
+        for dir in ["objects", "refs"] {
+            guard lstat(url.appendingPathComponent(dir).path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else { return false }
+        }
+        return true
+    }
 
     /// Serviços do sistema guardam estado aqui enquanto rodam.
     static let systemPrefix = "com.apple."
@@ -89,7 +102,7 @@ enum TempFiles {
         if st.st_dev != device { node.block = .otherVolume; return node }
         let type = st.st_mode & S_IFMT
         if type == S_IFSOCK || type == S_IFIFO { node.block = .inUse; return node }
-        if isVCS(url.lastPathComponent) { node.block = .git }
+        if isVCS(url.lastPathComponent) || (type == S_IFDIR && isBareRepo(url)) { node.block = .git }
         // ctime além do mtime: extrair com tar/ditto/unzip ou `cp -p` restaura
         // um mtime antigo, mas o ctime marca a hora da extração e não dá pra forjar.
         let own = Date(timeIntervalSince1970: TimeInterval(max(st.st_mtimespec.tv_sec, st.st_ctimespec.tv_sec)))
@@ -133,7 +146,10 @@ enum TempFiles {
         var total: Int64 = 0
         var newest = own
         for case let f as URL in en {
-            if isVCS(f.lastPathComponent) { node.block = .git; return }
+            if isVCS(f.lastPathComponent)
+                || (f.lastPathComponent == "HEAD" && isBareRepo(f.deletingLastPathComponent())) {
+                node.block = .git; return
+            }
             guard let v = try? f.resourceValues(forKeys: Set(keys)) else { failed = true; continue }
             if v.fileResourceType == .socket || v.fileResourceType == .namedPipe { node.block = .inUse; return }
             if v.fileResourceType == .directory {
@@ -178,12 +194,14 @@ enum TempFiles {
 
     /// O nó é um repositório (worktree, clone ou bare) ou a pasta de VCS dele.
     static func isRepo(_ n: Node) -> Bool {
-        isVCS(n.url.lastPathComponent) || n.children.contains { isVCS($0.url.lastPathComponent) }
+        isVCS(n.url.lastPathComponent) || isBareRepo(n.url) || n.children.contains { isVCS($0.url.lastPathComponent) }
     }
 
-    /// `claude-<uid>` ou uma pasta de projeto dentro dela (não a sessão em si).
+    /// `claude-<uid>` ou uma pasta de projeto dentro dela (não a sessão em si),
+    /// ou o `cursor-sandbox-cache` (cada `<hex>` dentro dele é de uma sessão).
     static func isSessionContainer(_ url: URL) -> Bool {
         let comps = url.pathComponents
+        if comps.last == cursorSandboxName { return true }
         guard let i = claudeIndex(comps) else { return false }
         return comps.count - 1 <= i + 1
     }
@@ -249,16 +267,19 @@ enum TempFiles {
 
     /// Confere de novo na hora de apagar: entre o scan e o clique, um processo
     /// pode ter voltado a usar a pasta.
-    /// `open` = `openPaths()` medido uma vez para o lote; nil = não medido.
-    static func stillIdle(_ url: URL, now: Date = Date(), idle: TimeInterval = minIdle, open: [String]?) -> Bool {
-        guard let open, !isOpen(url.path, in: open) else { return false }
+    /// `open` = arquivos abertos agora (`openPaths()`); nil = não medido. Só é
+    /// avaliado depois do passeio, que leva segundos numa pasta grande: assim a
+    /// medida fica colada na hora de apagar, item a item, e não no começo do lote.
+    static func stillIdle(_ url: URL, now: Date = Date(), idle: TimeInterval = minIdle,
+                          open: @autoclosure () -> [String]?) -> Bool {
         // Volume da pasta-mãe: se o item virou ponto de montagem depois do scan,
         // o st_dev dele difere e o measure bloqueia.
         var st = stat()
         guard lstat(url.deletingLastPathComponent().path, &st) == 0 else { return false }
         let n = measure(url, depth: 0, device: st.st_dev)
-        guard n.block == nil, let d = n.newest else { return false }
-        return now.timeIntervalSince(d) >= idle
+        guard n.block == nil, let d = n.newest, now.timeIntervalSince(d) >= idle else { return false }
+        guard let open = open(), !isOpen(url.path, in: open) else { return false }
+        return true
     }
 
     /// Por que não apagar um temporário agora (app e CLI usam a mesma regra).
@@ -269,10 +290,10 @@ enum TempFiles {
     /// arquivo aberto desde o scan (ou não deu para medir).
     /// Item seguro tem de continuar parado há `safeIdle`, não só `minIdle`: a
     /// lista pode ter dias, e um reuso no meio tira o item da regra.
-    static func refusal(_ url: URL, tier: Tier, now: Date = Date(), open: [String]?) -> Refusal? {
+    static func refusal(_ url: URL, tier: Tier, now: Date = Date(), open: @autoclosure () -> [String]?) -> Refusal? {
         guard FileManager.default.fileExists(atPath: url.path) else { return .gone }
         let idle = tier == .safe ? safeIdle : minIdle
-        return stillIdle(url, now: now, idle: idle, open: open) ? nil : .busy
+        return stillIdle(url, now: now, idle: idle, open: open()) ? nil : .busy
     }
 
     /// Tier de uma sobra: segura só se ela se refaz sozinha e está parada há
@@ -317,7 +338,61 @@ enum TempFiles {
             return safeTestPrefixes.contains(where: name.hasPrefix)
         case .runtimeCache:
             return runtimeCacheNames.contains(name) || safeRuntimePrefixes.contains(where: name.hasPrefix)
+        case .cursorCache:
+            return isKnownCursorCache(url)
         case .claudeSession, .log, .other:
+            return false
+        }
+    }
+
+    // MARK: - Cursor Agent
+
+    /// Cache que o Cursor Agent cria para os comandos do sandbox:
+    /// `<tmpdir>/cursor-sandbox-cache/<hex>/<ferramenta>`. O `<hex>` é sorteado
+    /// por processo (lido no código do cursor-agent 2026.12.10), então cada
+    /// sessão nova começa outra pasta e abandona a anterior. Num Mac chegou a 45 GB.
+    static let cursorSandboxName = "cursor-sandbox-cache"
+    /// O que o Cursor Agent cria dentro de cada `<hex>`: uma pasta por variável de
+    /// ambiente que ele aponta para lá (NPM_CONFIG_CACHE → npm, CARGO_TARGET_DIR →
+    /// cargo-target, GOCACHE → go-build…). Tudo cache ou build que a ferramenta refaz.
+    static let cursorCacheNames: Set<String> = [
+        "npm", "pnpm-store", "go-build", "go-mod", "cargo-target", "pip", "uv", "bun", "yarn", "node-gyp",
+        "playwright", "puppeteer", "turbo", "gradle", "conda", "poetry", "gem-specs", "composer", "homebrew",
+        "cypress", "nx", "nuget", "ccache", "cocoapods", ".DS_Store",
+    ]
+
+    static func cursorIndex(_ comps: [String]) -> Int? { comps.firstIndex(of: cursorSandboxName) }
+
+    /// Pasta de sessão (`<hex>`): só hexadecimal, como o Cursor Agent sorteia.
+    static func isCursorSessionName(_ name: String) -> Bool {
+        name.count >= 8 && name.allSatisfy(\.isHexDigit)
+    }
+
+    /// Só o que o Cursor Agent cria: a pasta inteira, uma sessão `<hex>` ou uma
+    /// pasta de ferramenta dentro dela, sem nada de nome desconhecido no meio
+    /// (versão mais antiga do Cursor com outras pastas fica em cuidado).
+    static func isKnownCursorCache(_ url: URL) -> Bool {
+        let comps = url.pathComponents
+        guard let i = cursorIndex(comps) else { return false }
+        let fm = FileManager.default
+        func isDir(_ u: URL) -> Bool {
+            var st = stat()
+            return lstat(u.path, &st) == 0 && st.st_mode & S_IFMT == S_IFDIR
+        }
+        func sessionIsKnown(_ u: URL) -> Bool {
+            guard isDir(u), isCursorSessionName(u.lastPathComponent),
+                  let names = try? fm.contentsOfDirectory(atPath: u.path) else { return false }
+            return names.allSatisfy(cursorCacheNames.contains)
+        }
+        switch comps.count - 1 - i {
+        case 0:
+            guard let names = try? fm.contentsOfDirectory(atPath: url.path) else { return false }
+            return names.allSatisfy { $0 == ".DS_Store" || sessionIsKnown(url.appendingPathComponent($0)) }
+        case 1:
+            return sessionIsKnown(url)
+        case 2:
+            return isCursorSessionName(comps[i + 1]) && cursorCacheNames.contains(url.lastPathComponent)
+        default:
             return false
         }
     }
@@ -325,12 +400,13 @@ enum TempFiles {
     // MARK: - O que é
 
     enum Kind: String, CaseIterable {
-        case claudeSession, xcodeBuild, testOutput, runtimeCache, log, other
+        case claudeSession, cursorCache, xcodeBuild, testOutput, runtimeCache, log, other
 
         /// Categoria genérica pra histórico e telemetria (nunca o nome da pasta).
         var category: String {
             switch self {
             case .claudeSession: return "TempClaude"
+            case .cursorCache: return "TempCursor"
             case .xcodeBuild: return "TempXcode"
             case .testOutput: return "TempTests"
             case .runtimeCache: return "TempRuntime"
@@ -342,6 +418,7 @@ enum TempFiles {
         var detailKey: KeyPath<L, String> {
             switch self {
             case .claudeSession: return \.tempClaude
+            case .cursorCache: return \.tempCursor
             case .xcodeBuild: return \.tempXcode
             case .testOutput: return \.tempTests
             case .runtimeCache: return \.tempRuntime
@@ -360,14 +437,16 @@ enum TempFiles {
     /// Pastas temporárias do driver do compilador Swift.
     static let xcodePrefixes = ["TemporaryDirectory."]
 
-    /// Pasta `claude-<uid>` do Claude Code, se `url` estiver dentro dela.
-    static func claudeIndex(_ comps: [String]) -> Int? {
-        comps.firstIndex { $0.hasPrefix("claude-") && $0.count > "claude-".count
-            && $0.dropFirst("claude-".count).allSatisfy(\.isNumber) }
+    /// Pasta `claude-<uid>` do Claude Code, se `url` estiver dentro dela. Só a do
+    /// usuário atual: `claude-<outro número>` pode ser de qualquer programa, e a
+    /// regra de sessões independentes oferece pasta ao lado de um socket.
+    static func claudeIndex(_ comps: [String], uid: uid_t = getuid()) -> Int? {
+        comps.firstIndex(of: "claude-\(uid)")
     }
 
     static func kind(of url: URL) -> Kind {
         if claudeIndex(url.pathComponents) != nil { return .claudeSession }
+        if cursorIndex(url.pathComponents) != nil { return .cursorCache }
         let name = url.lastPathComponent
         if logSuffixes.contains(where: name.hasSuffix) { return .log }
         if testPrefixes.contains(where: name.hasPrefix) || testSuffixes.contains(where: name.hasSuffix)
@@ -401,6 +480,11 @@ enum TempFiles {
     /// (a pasta acima, que o Claude Code nomeia pelo caminho dele).
     static func label(for url: URL, home: String = NSHomeDirectory()) -> String {
         let comps = url.pathComponents
+        if let c = cursorIndex(comps) {
+            // `<hex>` não diz nada: os 8 primeiros só distinguem uma sessão da outra.
+            let rest = comps.dropFirst(c + 1).enumerated().map { $0.offset == 0 ? String($0.element.prefix(8)) : $0.element }
+            return (["Cursor sandbox cache"] + (rest.isEmpty ? [] : [rest.joined(separator: "/")])).joined(separator: " · ")
+        }
         guard let i = claudeIndex(comps) else { return url.lastPathComponent }
         guard i + 1 < comps.count else { return "Claude Code" }
         let encodedHome = home.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ".", with: "-")

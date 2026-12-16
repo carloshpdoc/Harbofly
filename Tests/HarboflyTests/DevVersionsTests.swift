@@ -22,6 +22,30 @@ final class DevVersionsTests: XCTestCase {
 
     // MARK: agentes (Claude Code, Cursor agent, Codex)
 
+    /// O worker do app Cursor roda o `node` da versão com que abriu, mesmo depois
+    /// de o symlink passar para uma mais nova: essa versão fica.
+    func testRunningVersionIsKeptByExecutablePath() {
+        let dir = "/Users/a/Library/Application Support/Cursor/agent-cli/.local/share/cursor-agent/versions"
+        let exes = [dir + "/2026.11.30-aaa1111/node", "/bin/zsh", dir + "-other/1.0/node",
+                    "/Users/a/.local/share/claude/versions/2.1.3", dir]
+        XCTAssertEqual(DevVersions.versionsRunning(executables: exes, under: dir), ["2026.11.30-aaa1111"])
+        XCTAssertEqual(DevVersions.versionsRunning(executables: exes, under: dir + "/"), ["2026.11.30-aaa1111"])
+        XCTAssertEqual(DevVersions.versionsRunning(executables: exes, under: "/Users/a/.local/share/claude/versions"),
+                       ["2.1.3"])
+        let installed = ["2026.11.20-x", "2026.11.30-aaa1111", "2026.12.10-bbb5732"]
+        let inUse = Set(["2026.12.10-bbb5732"]).union(DevVersions.versionsRunning(executables: exes, under: dir))
+        XCTAssertEqual(DevVersions.agentVersionsToOffer(installed: installed, inUse: inUse), ["2026.11.20-x"])
+    }
+
+    /// Revisão 1.18.4 (F5): sem a ativa identificada pelo link, um daemon antigo
+    /// rodando não pode fazer as vezes dela (a ativa de verdade seria oferecida).
+    func testRunningVersionNeverStandsInForTheActiveOne() {
+        let installed = ["A", "B", "C"]
+        XCTAssertNil(DevVersions.agentVersionsToKeep(active: [], running: ["A"], installed: installed))
+        XCTAssertNil(DevVersions.agentVersionsToKeep(active: ["Z"], running: ["A"], installed: installed))
+        XCTAssertEqual(DevVersions.agentVersionsToKeep(active: ["B"], running: ["A"], installed: installed), ["A", "B"])
+    }
+
     func testAgentKeepsInUseAndNewest() {
         let installed = ["2.1.325", "2.1.337", "2.1.339", "2.1.340"]
         let offered = DevVersions.agentVersionsToOffer(installed: installed, inUse: ["2.1.339"])

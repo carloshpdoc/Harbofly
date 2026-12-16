@@ -139,14 +139,22 @@ enum SizeLog {
         "company.thebrowser.Browser", "net.imput.helium", "com.spotify.client",
         // 1.18.2: sobras em pastas temporárias
         "TempClaude", "TempXcode", "TempTests", "TempRuntime", "TempLog", "TempOther",
+        // 1.18.4: cache do sandbox do Cursor e versões do agente do app Cursor
+        "TempCursor", "CursorAgentApp",
     ]
     /// Mesma ideia pra categorias de nome dinâmico (uma por app ou runtime).
     static let versionedPrefixes: [String] = ["appsupport:", "runtime:"]
+    /// Build artifacts passaram a ser procurados em mais pastas na 1.18.4
+    /// (DevRoots, e o `target` do cargo mais fundo): uma medição de antes não
+    /// serve de base, senão o `target` de um projeto fora de ~/Development
+    /// pareceria ter aparecido do nada.
+    static let artifactScopeKey = "artifacts:1.18.4"
 
     /// Chave de versão da categoria (ela mesma ou o prefixo), ou nil se a
     /// categoria sempre foi medida.
     static func versionKey(_ cat: String) -> String? {
         if versionedCategories.contains(cat) { return cat }
+        if DiskScanner.artifactNames.contains(cat) { return artifactScopeKey }
         return versionedPrefixes.first { cat.hasPrefix($0) }
     }
 
@@ -164,7 +172,7 @@ enum SizeLog {
         var raw = d.array(forKey: Prefs.sizeHistory) as? [[String: Any]] ?? []
         if let lastTs = raw.first?["ts"] as? Double, now - lastTs < minInterval { return }
         raw.insert(["ts": now, "cats": cats.mapValues { Double($0) },
-                    "measures": (Array(versionedCategories) + versionedPrefixes).sorted()], at: 0)
+                    "measures": (Array(versionedCategories) + versionedPrefixes + [artifactScopeKey]).sorted()], at: 0)
         d.set(Array(raw.prefix(maxSnaps)), forKey: Prefs.sizeHistory)
     }
 

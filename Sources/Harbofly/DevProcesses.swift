@@ -76,6 +76,11 @@ enum DevProcesses {
         let simulatorUDID: String?
         /// Descendentes que saem junto (títulos, sem os MCP), pra confirmação.
         var children: [String] = []
+        /// Memória só do processo, e quantos processos entram em `footprint`
+        /// (ele + descendentes). Sem isso, 2,5 GB ao lado de "claude" pareciam do
+        /// claude; medido em 2026-12-16: 203 MB dele + 29 filhos (servidores MCP).
+        var ownFootprint: Int64 = 0
+        var processCount = 1
         var id: String { simulatorUDID ?? "\(pid)-\(Int64(startTs))" }
     }
 
@@ -124,14 +129,15 @@ enum DevProcesses {
         var children: [Int32: [Proc]] = [:]
         for p in procs { children[p.ppid, default: []].append(p) }
 
-        func treeFootprint(_ p: Proc) -> Int64 {
-            var total: Int64 = 0, stack = [p], seen = Set<Int32>()
+        func treeStats(_ p: Proc) -> (footprint: Int64, count: Int) {
+            var total: Int64 = 0, count = 0, stack = [p], seen = Set<Int32>()
             while let x = stack.popLast() {
                 guard seen.insert(x.pid).inserted else { continue }
                 total += max(0, x.footprint)
+                count += 1
                 stack.append(contentsOf: children[x.pid] ?? [])
             }
-            return total
+            return (total, count)
         }
 
         func descendants(_ p: Proc) -> [Proc] {
@@ -152,28 +158,31 @@ enum DevProcesses {
         var out: [Item] = []
         for p in procs where p.uid == uid && p.pid != selfPID && p.pid > 1 {
             let age = max(0, now - p.startTs)
+            let tree = treeStats(p)
+            let own = max(0, p.footprint)
             // Daemon de build primeiro: órfão ou não, pode estar no meio de um build.
             if let daemon = buildDaemonName(p) {
                 guard age >= buildDaemonMinAge else { continue }
                 out.append(Item(kind: .buildDaemon, tier: .caution, pid: p.pid, startTs: p.startTs,
-                                title: daemon, project: nil, ports: p.ports, footprint: treeFootprint(p),
-                                ageSeconds: age, simulatorUDID: nil, children: childTitles(p)))
+                                title: daemon, project: nil, ports: p.ports, footprint: tree.footprint,
+                                ageSeconds: age, simulatorUDID: nil, children: childTitles(p),
+                                ownFootprint: own, processCount: tree.count))
             } else if let kind = orphanKind(p, alive: alive) {
-                let tree = [p] + descendants(p)
-                let ports = Array(Set(tree.flatMap(\.ports))).sorted()
+                let members = [p] + descendants(p)
+                let ports = Array(Set(members.flatMap(\.ports))).sorted()
                 // Porta aberta = alguém pode estar usando no navegador; nohup = foi de propósito.
-                let tier: Tier = ports.isEmpty && !tree.contains(where: \.hupIgnored) ? .safe : .caution
+                let tier: Tier = ports.isEmpty && !members.contains(where: \.hupIgnored) ? .safe : .caution
                 out.append(Item(kind: kind, tier: tier, pid: p.pid, startTs: p.startTs,
                                 title: shortTitle(p), project: projectName(p.cwd), ports: ports,
-                                footprint: treeFootprint(p), ageSeconds: age, simulatorUDID: nil,
-                                children: childTitles(p)))
+                                footprint: tree.footprint, ageSeconds: age, simulatorUDID: nil,
+                                children: childTitles(p), ownFootprint: own, processCount: tree.count))
             } else if let agent = agentName(p), p.ppid != 1 || p.hasTTY, age >= agentSessionMinAge,
                       !isAgentChild(p, procs: procs) {
                 let version = versionFromPath(p.path).map { " \($0)" } ?? ""
                 out.append(Item(kind: .agentSession, tier: .caution, pid: p.pid, startTs: p.startTs,
                                 title: agent + version, project: projectName(p.cwd), ports: [],
-                                footprint: treeFootprint(p), ageSeconds: age, simulatorUDID: nil,
-                                children: childTitles(p)))
+                                footprint: tree.footprint, ageSeconds: age, simulatorUDID: nil,
+                                children: childTitles(p), ownFootprint: own, processCount: tree.count))
             }
         }
         for s in simulators {

@@ -11,6 +11,8 @@ final class TempFilesTests: XCTestCase {
     private let now = Date().addingTimeInterval(3 * 86_400)
     private var old: Date { Date().addingTimeInterval(-30 * 86_400) }
     private var recent: Date { now.addingTimeInterval(-600) }
+    /// A pasta de sessões do Claude Code do usuário que roda o teste.
+    private let claude = "claude-\(getuid())"
 
     override func setUpWithError() throws {
         root = fm.temporaryDirectory.appendingPathComponent("tmpf-\(UUID().uuidString)")
@@ -58,10 +60,10 @@ final class TempFilesTests: XCTestCase {
 
     /// Pasta-mãe ativa (sessão aberta) não sai, mas as irmãs paradas saem.
     func testActiveParentOffersOnlyIdleChildren() throws {
-        try file("claude-501/proj/s1/x.bin"); try file("claude-501/proj/s2/x.bin")
-        try file("claude-501/proj/live/x.bin")
-        try touch("claude-501/proj/live/x.bin", recent)
-        XCTAssertEqual(names(TempFiles.select(node("claude-501", depth: 2), now: now, minBytes: 1)), ["s1", "s2"])
+        try file("\(claude)/proj/s1/x.bin"); try file("\(claude)/proj/s2/x.bin")
+        try file("\(claude)/proj/live/x.bin")
+        try touch("\(claude)/proj/live/x.bin", recent)
+        XCTAssertEqual(names(TempFiles.select(node(claude, depth: 2), now: now, minBytes: 1)), ["s1", "s2"])
     }
 
     /// Pipe dentro = um processo pode estar usando: o item não sai.
@@ -111,9 +113,21 @@ final class TempFilesTests: XCTestCase {
 
     /// Exceção: na pasta de sessões do Claude Code cada sessão é independente.
     func testPipeInOneClaudeSessionKeepsOthers() throws {
-        try file("claude-501/proj/old/x.bin"); try file("claude-501/proj/live/x.bin")
-        XCTAssertEqual(mkfifo(root.appendingPathComponent("claude-501/proj/live/sock").path, 0o600), 0)
-        XCTAssertEqual(names(TempFiles.select(node("claude-501", depth: 2), now: now, minBytes: 1)), ["old"])
+        try file("\(claude)/proj/old/x.bin"); try file("\(claude)/proj/live/x.bin")
+        XCTAssertEqual(mkfifo(root.appendingPathComponent("\(claude)/proj/live/sock").path, 0o600), 0)
+        XCTAssertEqual(names(TempFiles.select(node(claude, depth: 2), now: now, minBytes: 1)), ["old"])
+    }
+
+    /// Bug (1.18.3): qualquer `claude-<número>` contava como pasta de sessões, e a
+    /// regra de sessões independentes oferecia a pasta ao lado de um socket. Só a
+    /// do usuário atual conta; a de outro número fica protegida inteira pelo pipe.
+    func testClaudeSessionsOnlyForOwnUID() throws {
+        let other = "claude-\(getuid() + 1)"
+        try file("\(other)/proj/old/x.bin"); try file("\(other)/proj/live/x.bin")
+        XCTAssertEqual(mkfifo(root.appendingPathComponent("\(other)/proj/live/sock").path, 0o600), 0)
+        XCTAssertTrue(TempFiles.select(node(other, depth: 2), now: now, minBytes: 1).isEmpty)
+        XCTAssertEqual(TempFiles.kind(of: root.appendingPathComponent("\(other)/proj/old")), .other)
+        XCTAssertEqual(TempFiles.kind(of: root.appendingPathComponent("\(claude)/proj/old")), .claudeSession)
     }
 
     /// Worktree dentro de pasta temporária: só o scanner de worktrees remove.
@@ -130,6 +144,78 @@ final class TempFilesTests: XCTestCase {
     func testOtherVCSAndBareRepoBlock() throws {
         try file("h/.hg/store"); try file("b/proj.git/HEAD"); try file("j/.jj/repo")
         for rel in ["h", "b", "j"] { XCTAssertEqual(node(rel).block, .git, rel) }
+    }
+
+    /// Bug (1.18.3): repo bare sem `.git` no nome (`git clone --bare x copia`) era
+    /// oferecido em cuidado. Uma worktree em outro lugar quebraria, e commits só
+    /// locais ficariam só na Lixeira. Reconhece como o git: HEAD + objects/ + refs/.
+    func testBareRepoWithAnyNameBlocks() throws {
+        try file("m/copia/HEAD", bytes: 23); try file("m/copia/objects/pack/p.pack")
+        try file("m/copia/refs/heads/main", bytes: 41); try file("m/other/out.bin")
+        XCTAssertEqual(node("m/copia").block, .git)
+        XCTAssertEqual(node("m/copia", depth: 2).block, .git)
+        XCTAssertEqual(node("m").block, .git)
+        XCTAssertTrue(TempFiles.select(node("m/copia", depth: 2), now: now, minBytes: 1).isEmpty)
+        XCTAssertEqual(names(TempFiles.select(node("m", depth: 2), now: now, minBytes: 1)), ["other"])
+        // Um arquivo chamado HEAD sozinho não faz um repo.
+        try file("n/HEAD"); try file("n/objects.txt"); try file("n/refs/x")
+        XCTAssertNil(node("n").block)
+    }
+
+    /// O Cursor Agent sorteia uma pasta por sessão dentro do `cursor-sandbox-cache`
+    /// e nunca volta a ela. A sessão em uso fica; as abandonadas saem inteiras e,
+    /// paradas há `safeIdle`, como seguras.
+    func testCursorSandboxCacheOffersIdleSessions() throws {
+        let c = TempFiles.cursorSandboxName
+        let live = "0123456789abcdef0123456789abcdef", old = "fedcba9876543210fedcba9876543210"
+        try file("\(c)/\(old)/cargo-target/debug/x.rlib"); try file("\(c)/\(old)/npm/_cacache/x")
+        try file("\(c)/\(live)/npm/x"); try touch("\(c)/\(live)/npm/x", recent)
+        let n = TempFiles.measure(root.appendingPathComponent(c), depth: TempFiles.maxDepth, device: device,
+                                  activeAfter: now.addingTimeInterval(-TempFiles.minIdle))
+        XCTAssertEqual(n.block, .active)
+        let offered = TempFiles.select(n, now: now, minBytes: 1)
+        XCTAssertEqual(names(offered), [old])
+        let u = try XCTUnwrap(offered.first).url
+        XCTAssertEqual(TempFiles.kind(of: u), .cursorCache)
+        XCTAssertEqual(TempFiles.label(for: u), "Cursor sandbox cache · fedcba98")
+        let t0 = Date()
+        XCTAssertEqual(TempFiles.tier(u, kind: .cursorCache, newest: t0.addingTimeInterval(-TempFiles.safeIdle), now: t0), .safe)
+        XCTAssertEqual(TempFiles.tier(u, kind: .cursorCache, newest: t0.addingTimeInterval(-TempFiles.minIdle), now: t0), .caution)
+    }
+
+    /// Só o que o Cursor Agent cria vira seguro: pasta de nome desconhecido dentro
+    /// da sessão, sessão sem nome hexadecimal ou arquivo solto ficam em cuidado.
+    func testCursorSandboxUnknownContentIsCaution() throws {
+        let c = TempFiles.cursorSandboxName
+        try file("\(c)/aaaaaaaabbbbbbbb/npm/x"); try file("\(c)/aaaaaaaabbbbbbbb/notas.md")
+        try file("\(c)/not-hex-name/npm/x")
+        try file("\(c)/1111222233334444/cargo-target/x"); try file("\(c)/1111222233334444/pip/x")
+        let t0 = Date(), yearAgo = t0.addingTimeInterval(-365 * 86_400)
+        func tier(_ rel: String) -> Tier {
+            let u = root.appendingPathComponent(rel)
+            return TempFiles.tier(u, kind: TempFiles.kind(of: u), newest: yearAgo, now: t0)
+        }
+        XCTAssertEqual(tier("\(c)/aaaaaaaabbbbbbbb"), .caution)
+        XCTAssertEqual(tier("\(c)/not-hex-name"), .caution)
+        XCTAssertEqual(tier(c), .caution)   // tem sessão desconhecida dentro
+        XCTAssertEqual(tier("\(c)/1111222233334444"), .safe)
+        XCTAssertEqual(tier("\(c)/1111222233334444/cargo-target"), .safe)
+        XCTAssertEqual(tier("\(c)/aaaaaaaabbbbbbbb/npm"), .safe)
+        XCTAssertEqual(tier("\(c)/aaaaaaaabbbbbbbb/notas.md"), .caution)
+    }
+
+    /// O cache de módulos do Go guarda repos bare: a sessão não sai inteira, mas as
+    /// outras ferramentas dela saem.
+    func testCursorSessionWithRepoOffersOtherTools() throws {
+        let c = TempFiles.cursorSandboxName, h = "abcdefabcdefabcd"
+        try file("\(c)/\(h)/go-mod/cache/vcs/1f2e/HEAD", bytes: 23)
+        try file("\(c)/\(h)/go-mod/cache/vcs/1f2e/objects/x"); try file("\(c)/\(h)/go-mod/cache/vcs/1f2e/refs/heads/m")
+        try file("\(c)/\(h)/cargo-target/x")
+        let n = TempFiles.measure(root.appendingPathComponent(c), depth: TempFiles.maxDepth, device: device,
+                                  activeAfter: now.addingTimeInterval(-TempFiles.minIdle))
+        let offered = TempFiles.select(n, now: now, minBytes: 1)
+        XCTAssertEqual(names(offered), ["cargo-target"])
+        XCTAssertEqual(TempFiles.label(for: try XCTUnwrap(offered.first).url), "Cursor sandbox cache · abcdefab/cargo-target")
     }
 
     /// Arquivo aberto por um processo (lsof) dentro do item: não sai.
@@ -188,10 +274,10 @@ final class TempFilesTests: XCTestCase {
     }
 
     func testKindAndLabel() throws {
-        let sess = URL(fileURLWithPath: "/private/tmp/claude-501/-Users-ana-Development-app/1f2e/scratchpad")
+        let sess = URL(fileURLWithPath: "/private/tmp/\(claude)/-Users-ana-Development-app/1f2e/scratchpad")
         XCTAssertEqual(TempFiles.kind(of: sess), .claudeSession)
         XCTAssertEqual(TempFiles.label(for: sess, home: "/Users/ana"), "Claude Code · Development-app")
-        XCTAssertEqual(TempFiles.label(for: URL(fileURLWithPath: "/private/tmp/claude-501"), home: "/Users/ana"),
+        XCTAssertEqual(TempFiles.label(for: URL(fileURLWithPath: "/private/tmp/\(claude)"), home: "/Users/ana"),
                        "Claude Code")
         XCTAssertEqual(TempFiles.kind(of: URL(fileURLWithPath: "/private/tmp/claude-code-x")), .other)
         XCTAssertEqual(TempFiles.kind(of: URL(fileURLWithPath: "/private/tmp/xcb.log")), .log)
@@ -253,7 +339,7 @@ final class TempFilesTests: XCTestCase {
             let u = root.appendingPathComponent(rel)
             XCTAssertEqual(TempFiles.tier(u, kind: TempFiles.kind(of: u), newest: yearAgo, now: t0), .caution, rel)
         }
-        let sess = URL(fileURLWithPath: "/private/tmp/claude-501/p/s")
+        let sess = URL(fileURLWithPath: "/private/tmp/\(claude)/p/s")
         XCTAssertEqual(TempFiles.tier(sess, kind: .claudeSession, newest: yearAgo, now: t0), .caution)
         XCTAssertGreaterThan(TempFiles.safeIdle, TempFiles.minIdle)
     }
@@ -278,6 +364,21 @@ final class TempFilesTests: XCTestCase {
         try touch("r/a.bin", recent)
         XCTAssertEqual(TempFiles.refusal(d, tier: .caution, now: now, open: []), .busy)
         XCTAssertEqual(TempFiles.refusal(root.appendingPathComponent("missing"), tier: .caution, now: now, open: []), .gone)
+    }
+
+    /// Bug (1.18.3): os arquivos abertos eram medidos uma vez, no começo do lote;
+    /// um programa que abrisse a pasta depois não era visto. Agora a medida é por
+    /// item e só depois do passeio (o mais perto possível da hora de apagar).
+    func testRefusalMeasuresOpenFilesAfterTheWalk() throws {
+        try file("r/a.bin")
+        let d = root.appendingPathComponent("r")
+        var calls = 0
+        func openNow() -> [String]? { calls += 1; return [] }
+        XCTAssertNil(TempFiles.refusal(d, tier: .caution, now: now, open: openNow()))
+        XCTAssertEqual(calls, 1)
+        try touch("r/a.bin", recent)   // voltou a ser usada: recusa sem precisar medir
+        XCTAssertEqual(TempFiles.refusal(d, tier: .caution, now: now, open: openNow()), .busy)
+        XCTAssertEqual(calls, 1)
     }
 
     /// Categoria vai pro analytics e pro histórico: nunca o nome da pasta.

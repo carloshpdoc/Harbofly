@@ -131,6 +131,10 @@ enum Prefs {
     static let seenTargetPaths = "seenTargetPaths"
     /// Ordem das seções do cleaner (chaves `Tier.key` separadas por vírgula).
     static let tierOrder = "tierOrder"
+    /// Pastas de projeto que o usuário acrescentou e as que tirou da busca
+    /// (caminhos). As detectadas sozinhas não são gravadas: ver DevRoots.
+    static let projectFoldersAdded = "projectFoldersAdded"
+    static let projectFoldersExcluded = "projectFoldersExcluded"
     /// Worktree "parada" = removível e sem nenhum arquivo tocado há N dias.
     /// Vale pro lembrete e pra remoção automática.
     static let worktreeIdleDays = "worktreeIdleDays"
@@ -250,6 +254,9 @@ struct CleanTarget: Identifiable {
     /// Sobra em pasta temporária (`TempFiles`): na hora de apagar, confere de
     /// novo que continua parada.
     var isTemp = false
+    /// Build artifact dentro de um projeto (scanner de desenvolvimento, em
+    /// qualquer DevRoot): o auto-clean só leva de projeto parado.
+    var isProjectArtifact = false
 }
 
 func fmt(_ bytes: Int64) -> String {
@@ -791,9 +798,8 @@ final class DiskScanner: ObservableObject {
             // Analytics de worktrees: resultado por motivo genérico (nunca o texto do git).
             var wtOK = 0, wtLocked = 0, wtDirty = 0, wtOther = 0, wtPruned = 0
             var wtFreed: Int64 = 0
-            // Arquivos abertos agora, medidos uma vez pro lote (só se há temporário).
             var tempTrashedBytes: Int64 = 0   // temporário sempre vai pra Lixeira, mesmo no modo permanente
-            let openNow: [String]? = deletable.contains { $0.isTemp } ? TempFiles.openPaths() : nil
+            let excludedFolders = DevRoots.excludedPaths(.standard)
             for item in deletable {
                 var ok = false
                 var gone = false      // path já não existe: benigno, não é falha
@@ -852,7 +858,10 @@ final class DiskScanner: ObservableObject {
                         else if r.contains("modified") || r.contains("untracked") { wtDirty += 1 }
                         else { wtOther += 1 }
                     }
-                } else if item.isTemp, let tempRefusal = TempFiles.refusal(item.url, tier: item.tier, open: openNow) {
+                } else if item.isTemp,
+                          // Arquivos abertos medidos para este item, depois do passeio dele (~0,5 s):
+                          // medidos uma vez pro lote, um programa podia abrir a pasta no meio.
+                          let tempRefusal = TempFiles.refusal(item.url, tier: item.tier, open: TempFiles.openPaths()) {
                     if tempRefusal == .gone {
                         gone = true
                     } else {
@@ -860,6 +869,9 @@ final class DiskScanner: ObservableObject {
                         rowNote = L10n.tempBusy
                         if firstReason == nil { firstReason = "busy"; firstFailedCategory = item.category }
                     }
+                } else if item.isProjectArtifact, DevRoots.isUnderExcluded(item.url.path, excludedFolders) {
+                    // Pasta tirada da busca depois do scan: sai da lista sem apagar.
+                    gone = true
                 } else if item.category == "AppUpdater",
                           item.url.lastPathComponent.hasSuffix(AppUpdaterCache.shipItSuffix),
                           AppUpdaterCache.shipItRunning() {
@@ -1095,8 +1107,8 @@ final class DiskScanner: ObservableObject {
         return total
     }
 
-    /// Descobre sozinho build artifacts sob ~/Development (sem config de path).
-    /// Nomes de build artifacts reconhecidos em ~/Development (também a lista
+    /// Descobre sozinho build artifacts nas pastas de projeto (DevRoots, sem config de path).
+    /// Nomes de build artifacts reconhecidos (também a lista
     /// de categorias que o analytics aceita pra esses itens).
     static let artifactNames: Set<String> = [
         "build", ".build", "node_modules", "Pods", "DerivedData",
@@ -1126,7 +1138,7 @@ final class DiskScanner: ObservableObject {
             (try? fm.contentsOfDirectory(atPath: projectDir.path))?.contains { $0.hasSuffix("." + ext) } ?? false
         }
         switch name {
-        case "target": return has("Cargo.toml") || has("pom.xml") || has("build.sbt")  // Rust/Maven/SBT
+        case "target": return has("Cargo.toml") || has("pom.xml") || has("build.sbt") || isCargoTarget(url)  // Rust/Maven/SBT
         case "dist": return has("package.json")                                          // JS
         case "vendor": return has("go.mod") || has("composer.json")                      // Go/PHP
         case "_build", "deps": return has("mix.exs")                                      // Elixir
@@ -1135,38 +1147,129 @@ final class DiskScanner: ObservableObject {
         }
     }
 
-    private func scanDevelopment() -> [CleanTarget] {
-        let dev = home.appendingPathComponent("Development")
-        let names = Self.artifactNames
-        var out: [CleanTarget] = []
+    /// Até que profundidade (abaixo de cada raiz) entra qualquer build artifact.
+    static let artifactScanDepth = 3
+    /// Mais fundo que isso só entra o `target` do cargo, reconhecido pela
+    /// etiqueta que o próprio cargo grava. Medido em 2026-12-16 nesta máquina:
+    /// listar até 6 níveis sem entrar em `.git` nem em pasta de build leva
+    /// 0,35 s (16 mil pastas), contra 0,07 s até 3.
+    static let deepScanDepth = 6
+    /// Teto de pastas listadas por raiz na parte funda: uma raiz enorme (um
+    /// dataset dentro de ~/dev) não pode prender o scan.
+    static let deepScanBudget = 60_000
 
-        // Nomes genéricos ('target', 'vendor', 'bin'…) só contam como artifact
-        // regenerável se o projeto tiver o marcador do ecossistema, pra nunca
-        // apagar pasta de dados do usuário. Nomes específicos passam direto.
-        func isBuildArtifact(_ url: URL) -> Bool { Self.isBuildArtifact(url, names: names) }
+    /// Pasta `target` do cargo, reconhecida pelo que o próprio cargo grava nela:
+    /// `CACHEDIR.TAG` com a assinatura do padrão e o nome do cargo (outras
+    /// ferramentas usam a mesma assinatura) ou `.rustc_info.json`. Conferido no
+    /// cargo 1.97. Vale sem `Cargo.toml` ao lado (CARGO_TARGET_DIR, workspace).
+    static func isCargoTarget(_ url: URL) -> Bool {
+        guard url.lastPathComponent == "target" else { return false }
+        func isFile(_ name: String) -> Bool {
+            var st = stat()
+            return lstat(url.appendingPathComponent(name).path, &st) == 0 && st.st_mode & S_IFMT == S_IFREG
+        }
+        if isFile("CACHEDIR.TAG"),
+           let h = FileHandle(forReadingAtPath: url.appendingPathComponent("CACHEDIR.TAG").path) {
+            defer { try? h.close() }
+            let head = String(decoding: h.readData(ofLength: 512), as: UTF8.self)
+            if head.hasPrefix("Signature: 8a477f597d28d172789f06886806bc55"), head.contains("cargo") { return true }
+        }
+        return isFile(".rustc_info.json")
+    }
 
-        // 1ª passada (barata): só desce a árvore e coleta os candidatos a
-        // artifact — nenhum sizing aqui. O sizing (walk recursivo de cada
-        // node_modules/.venv/.build) é o gargalo: dezenas de segundos somados
-        // sequencialmente. Separá-lo deixa paralelizar na 2ª passada.
+    /// O artifact tem arquivo versionado no git? Então é código do projeto, não
+    /// build: o `build/` de recursos do electron-builder, um `vendor/` do Go
+    /// commitado. Apagar levaria junto as mudanças não commitadas lá dentro.
+    /// Fora de repo (git sai com 128) ou sem git instalado: false, como antes.
+    static func hasTrackedFiles(_ url: URL) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        p.arguments = ["-C", url.deletingLastPathComponent().path, "ls-files", "--error-unmatch", "--",
+                       url.lastPathComponent]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
+    }
+
+    /// Nomes das subpastas de `path` (sem links), pelo tipo que o `readdir` já
+    /// traz: sem um stat por arquivo. Medido em 2026-12-16 nesta máquina: a busca
+    /// com `contentsOfDirectory` + `resourceValues` levava 2,2 s a mais que isto.
+    static func subdirectories(of path: String) -> [String] {
+        guard let d = opendir(path) else { return [] }
+        defer { closedir(d) }
+        var out: [String] = []
+        while let e = readdir(d) {
+            let name = withUnsafeBytes(of: e.pointee.d_name) { raw in
+                String(decoding: raw.prefix(Int(e.pointee.d_namlen)), as: UTF8.self)
+            }
+            if name == "." || name == ".." { continue }
+            var isDir = Int32(e.pointee.d_type) == DT_DIR
+            if Int32(e.pointee.d_type) == DT_UNKNOWN {   // sistema de arquivos sem o tipo: pergunta
+                var st = stat()
+                isDir = lstat(path + "/" + name, &st) == 0 && st.st_mode & S_IFMT == S_IFDIR
+            }
+            if isDir { out.append(name) }
+        }
+        return out
+    }
+
+    /// 1ª passada (barata) do scanner de desenvolvimento: só desce as raízes e
+    /// coleta os candidatos a artifact, nenhum sizing aqui. O sizing (walk
+    /// recursivo de cada node_modules/.venv/.build) é o gargalo: separá-lo deixa
+    /// paralelizar na 2ª passada. Cada pasta entra uma vez, mesmo alcançável
+    /// por dois caminhos (link entre raízes).
+    /// Nomes genéricos ('target', 'vendor', 'bin'…) só contam como artifact
+    /// regenerável se o projeto tiver o marcador do ecossistema, pra nunca
+    /// apagar pasta de dados do usuário. Nomes específicos passam direto.
+    /// Qualquer artifact tem de estar dentro de um projeto (DevRoots.isInsideProject):
+    /// `build/` com fotos numa pasta de trabalho não é build de nada.
+    /// `excluded`: pastas que o usuário tirou da busca, puladas com tudo dentro.
+    /// Não sai do volume da raiz (um servidor montado dentro dela).
+    static func artifactCandidates(in roots: [URL], names: Set<String> = artifactNames,
+                                   excluded: Set<String> = []) -> [URL] {
         var candidates: [URL] = []
-        func recurse(_ dir: URL, depth: Int) {
-            guard depth <= 3 else { return }
-            guard let items = try? FileManager.default.contentsOfDirectory(
-                at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: []
-            ) else { return }
-            for item in items {
-                let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                guard isDir else { continue }
-                if isBuildArtifact(item) {
-                    candidates.append(item)
-                    // não desce dentro do artifact
-                } else {
+        var seen = Set<String>()
+        func add(_ url: URL) {
+            if let id = DevRoots.identity(url, followLink: false), seen.insert(id).inserted { candidates.append(url) }
+        }
+        for root in roots {
+            guard let rootDevice = DevRoots.device(root.resolvingSymlinksInPath()) else { continue }
+            var budget = deepScanBudget
+            func recurse(_ dir: URL, depth: Int) {
+                guard depth <= deepScanDepth else { return }
+                if depth > artifactScanDepth {
+                    guard budget > 0 else { return }
+                    budget -= 1
+                }
+                for name in subdirectories(of: dir.path) {
+                    let item = dir.appendingPathComponent(name, isDirectory: true)
+                    if DevRoots.isUnderExcluded(item.path, excluded) || DevRoots.device(item) != rootDevice { continue }
+                    if depth <= artifactScanDepth {
+                        // não desce dentro do artifact
+                        if isBuildArtifact(item, names: names) {
+                            if isCargoTarget(item) || DevRoots.isInsideProject(item, root: root) { add(item) }
+                            continue
+                        }
+                    } else if names.contains(name) {
+                        // Mais fundo só o target do cargo. Outra pasta de build não é
+                        // descida: um node_modules aninhado levaria minutos.
+                        if isCargoTarget(item) { add(item) }
+                        continue
+                    }
+                    if name == ".git" { continue }   // histórico do repo: nada de build lá dentro
                     recurse(item, depth: depth + 1)
                 }
             }
+            recurse(root, depth: 0)
         }
-        recurse(dev, depth: 0)
+        return candidates
+    }
+
+    private func scanDevelopment() -> [CleanTarget] {
+        let candidates = Self.artifactCandidates(in: DevRoots.existing(home: home),
+                                                 excluded: DevRoots.excludedPaths(.standard))
 
         // 2ª passada (cara): dimensiona os candidatos em paralelo (I/O + getattr
         // por arquivo). Cada índice é escrito por exatamente uma iteração do
@@ -1176,6 +1279,8 @@ final class DiskScanner: ObservableObject {
         sized.withUnsafeMutableBufferPointer { buf in
             DispatchQueue.concurrentPerform(iterations: candidates.count) { i in
                 let item = candidates[i]
+                // Arquivo versionado dentro = código do projeto, não build.
+                guard !Self.hasTrackedFiles(item) else { return }
                 var newest: Date? = nil
                 let b = size(of: item, newest: &newest)
                 guard b > minBytes else { return }
@@ -1185,7 +1290,7 @@ final class DiskScanner: ObservableObject {
                     stale = max(0, Int(Date().timeIntervalSince(last) / 86_400))
                 }
                 let isStale = (stale ?? 0) >= Prefs.staleThresholdDays
-                buf[i] = CleanTarget(
+                var t = CleanTarget(
                     url: item,
                     label: "\(projectDir.lastPathComponent)/\(item.lastPathComponent)",
                     detailKey: \.devArtifact,
@@ -1195,10 +1300,11 @@ final class DiskScanner: ObservableObject {
                     lastModified: newest,
                     unsavedWork: isStale && hasUnsavedWork(projectDir)
                 )
+                t.isProjectArtifact = true
+                buf[i] = t
             }
         }
-        out = sized.compactMap { $0 }
-        return out
+        return sized.compactMap { $0 }
     }
 
     /// DerivedData quebrado por projeto (em vez de um blob único): cada
@@ -1542,24 +1648,37 @@ final class DiskScanner: ObservableObject {
     }
 
     /// Agentes de IA que guardam uma pasta por versão e só usam a ativa:
-    /// Claude Code, Cursor agent, Codex. Fica a em uso (pelo symlink) e a mais
-    /// nova; sem symlink resolvido não oferece nada (ver DevVersions).
+    /// Claude Code, Cursor agent (o do terminal e o que o app Cursor instala
+    /// dentro dele), Codex. Fica a em uso (pelo symlink ou por um processo
+    /// rodando) e a mais nova; sem symlink resolvido não oferece nada (ver DevVersions).
     private func scanAgentVersions() -> [CleanTarget] {
+        // O app Cursor instala o próprio agente com HOME nesta pasta (medido em 2026-12-16).
+        let cursorApp = "Library/Application Support/Cursor/User/globalStorage/anysphere.cursor-agent-worker/agent-cli"
         let specs: [(label: String, dir: String, links: [String], category: String)] = [
             ("Claude Code", ".local/share/claude/versions", [".local/bin/claude"], "ClaudeCode"),
             ("Cursor Agent", ".local/share/cursor-agent/versions",
              [".local/bin/cursor-agent", ".local/bin/agent"], "CursorAgent"),
+            ("Cursor Agent (app)", cursorApp + "/.local/share/cursor-agent/versions",
+             [cursorApp + "/.local/bin/cursor-agent", cursorApp + "/.local/bin/agent"], "CursorAgentApp"),
             ("Codex", ".codex/packages/app-server-daemon/releases",
              [".codex/packages/app-server-daemon/current"], "Codex"),
         ]
+        // Executáveis rodando agora (só os do usuário são legíveis). Sem essa
+        // medida não dá pra saber se uma versão antiga ainda está aberta: não oferece nada.
+        guard let pids = DevProcessProbe.allPIDs() else { return [] }
+        let running = pids.map(DevProcessProbe.path).filter { !$0.isEmpty }
         var out: [CleanTarget] = []
         for spec in specs {
             let dir = home.appendingPathComponent(spec.dir)
             let installed = versionDirs(dir, includeFiles: true)
             guard installed.count > 1 else { continue }
-            var inUse = Set(spec.links.compactMap { versionPointed(by: home.appendingPathComponent($0), under: dir) })
+            var active = Set(spec.links.compactMap { versionPointed(by: home.appendingPathComponent($0), under: dir) })
             // Sessões abertas seguram a versão com que começaram (lock por processo).
-            if spec.category == "ClaudeCode" { inUse.formUnion(claudeCodeLockedVersions()) }
+            if spec.category == "ClaudeCode" { active.formUnion(claudeCodeLockedVersions()) }
+            let runningHere = DevVersions.versionsRunning(
+                executables: running, under: dir.standardizedFileURL.resolvingSymlinksInPath().path)
+            guard let inUse = DevVersions.agentVersionsToKeep(active: active, running: runningHere,
+                                                              installed: installed) else { continue }
             for v in DevVersions.agentVersionsToOffer(installed: installed, inUse: inUse) {
                 let url = dir.appendingPathComponent(v)
                 var newest: Date? = nil
@@ -2281,15 +2400,21 @@ final class DiskScanner: ObservableObject {
         let d = UserDefaults.standard
         let scope = d.string(forKey: Prefs.autoCleanScope) ?? "all"
         let floor = (d.object(forKey: Prefs.autoCleanMinBytes) as? Int) ?? Prefs.autoCleanMinBytesDefault
-        let devRoot = home.appendingPathComponent("Development").path
+        let devRoots = DevRoots.existing(home: home)
+        // Lidas agora, não no scan: o usuário pode ter tirado uma pasta no meio.
+        let excludedFolders = DevRoots.excludedPaths(d)
         let cleanable = targets.filter { t in
             guard t.tier == .safe, !t.isDocker, !t.isGitGC, !t.isWorktree else { return false }
             // Sobra de build/teste no /tmp custa refazer: fora do escopo "só caches".
             if t.isTemp { return scope != "caches" }
             let isStaleProject = (t.staleDays ?? 0) >= Prefs.staleThresholdDays
-            if t.url.path.hasPrefix(devRoot) {
+            if t.isProjectArtifact || DevRoots.contains(t.url.path, roots: devRoots) {
                 // Artifacts dentro do projeto (node_modules, .build…): só de
                 // projetos parados, e nunca no escopo mais conservador.
+                // Nunca de pasta tirada da busca, nem o que o usuário ainda não
+                // viu na lista: uma pasta de projetos detectada na 1.18.4 não é
+                // limpa sozinha antes de ele olhar.
+                if DevRoots.isUnderExcluded(t.url.path, excludedFolders) || isNew(t) { return false }
                 return scope != "caches" && isStaleProject
             }
             if t.url.path.contains("/Xcode/DerivedData/") {
@@ -2861,6 +2986,11 @@ struct ContentView: View {
     @AppStorage(Prefs.recapPromptYear) private var recapPromptYear = 0
     @State private var pixCopied = false
     @State private var showFeedback = false
+    /// Tela "Pastas de projeto" e a lista que ela mostra (lida ao abrir).
+    @State private var showProjectFolders = false
+    @State private var projectFolders: [DevRoots.Folder] = []
+    @State private var projectFoldersChanged = false
+    @State private var projectFolderRefused = false
     @State private var feedbackText = ""
     @State private var feedbackContact = ""
     /// Categoria do feedback: "bug" | "idea" | "other" (segmenta os insights).
@@ -2995,12 +3125,13 @@ struct ContentView: View {
                 }
             }
             .padding(12)
-            .disabled(confirming || showSupport || showFeedback || showAutoOffer || yearRecap != nil)
+            .disabled(confirming || showSupport || showFeedback || showAutoOffer || showProjectFolders || yearRecap != nil)
 
             if confirming { confirmOverlay }
             if showAutoOffer { autoCleanOfferOverlay }
             if showSupport { supportOverlay }
             if showFeedback { feedbackOverlay }
+            if showProjectFolders { projectFoldersOverlay }
             if let recap = yearRecap {
                 ZStack {
                     Color.black.opacity(0.4).ignoresSafeArea()
@@ -3446,6 +3577,118 @@ struct ContentView: View {
         showFeedback = false
         feedbackSent = false
         feedbackFailed = false
+    }
+
+    // MARK: pastas de projeto
+
+    private func openProjectFolders() {
+        projectFolders = DevRoots.folders(home: FileManager.default.homeDirectoryForCurrentUser)
+        projectFoldersChanged = false
+        projectFolderRefused = false
+        showProjectFolders = true
+    }
+
+    private func reloadProjectFolders() {
+        projectFolders = DevRoots.folders(home: FileManager.default.homeDirectoryForCurrentUser)
+        projectFoldersChanged = true
+    }
+
+    /// Fecha a tela; se a lista mudou, varre de novo para os itens refletirem.
+    /// Um scan em andamento é descartado (com o auto-clean que viria depois
+    /// dele): começou com as pastas antigas.
+    private func closeProjectFolders() {
+        showProjectFolders = false
+        guard projectFoldersChanged, !scanner.deleting else { return }
+        _ = scanner.abandonInFlightScan()
+        scanner.scan()
+    }
+
+    private func addProjectFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = L10n.projectFoldersAdd
+        guard panel.runModal() == .OK else { return }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        var refused = false
+        for u in panel.urls where !DevRoots.add(u, home: home) { refused = true }
+        projectFolderRefused = refused
+        Analytics.uiChanged(kind: "project_folders", value: refused ? "refused" : "added")
+        reloadProjectFolders()
+    }
+
+    private var projectFoldersOverlay: some View {
+        overlayCard {
+            VStack(spacing: 12) {
+                Image(systemName: "folder.badge.gearshape")
+                    .font(.system(size: 36)).foregroundStyle(.tint)
+                Text(L10n.projectFoldersLabel).font(.headline)
+                Text(L10n.projectFoldersSubtitle)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                if projectFolders.isEmpty {
+                    Text(L10n.projectFoldersNone)
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(projectFolders) { f in projectFolderRow(f) }
+                        }
+                    }
+                    .frame(maxHeight: 220)
+                }
+                if projectFolderRefused {
+                    Text(L10n.projectFolderRefused)
+                        .font(.caption).foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button(L10n.projectFoldersAdd) { addProjectFolder() }
+                Button {
+                    closeProjectFolders()
+                } label: {
+                    Text(L10n.close).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+    }
+
+    private func projectFolderRow(_ f: DevRoots.Folder) -> some View {
+        HStack(spacing: 8) {
+            Toggle("", isOn: Binding(
+                get: { !f.excluded },
+                set: { on in
+                    DevRoots.setExcluded(f, !on)
+                    Analytics.uiChanged(kind: "project_folders", value: on ? "included" : "excluded")
+                    reloadProjectFolders()
+                }))
+                .toggleStyle(.checkbox).labelsHidden()
+            VStack(alignment: .leading, spacing: 1) {
+                Text(f.url.lastPathComponent).font(.callout).lineLimit(1)
+                Text(f.url.path.replacingOccurrences(
+                        of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~"))
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            Spacer(minLength: 4)
+            Text(f.origin == .detected ? L10n.projectFolderDetected : L10n.projectFolderAdded)
+                .font(.caption2).foregroundStyle(.secondary)
+            if f.origin == .added {
+                Button {
+                    DevRoots.forget(f)
+                    Analytics.uiChanged(kind: "project_folders", value: "forgotten")
+                    reloadProjectFolders()
+                } label: {
+                    Image(systemName: "xmark.circle.fill").font(.caption)
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .help(L10n.projectFolderForget)
+            }
+        }
+        .opacity(f.excluded ? 0.55 : 1)
     }
 
     /// Configuração do auto-clean (só aparece com o toggle ligado):
@@ -4433,6 +4676,13 @@ struct ContentView: View {
                 Spacer()
             }
             if autoCleanEnabled { autoCleanConfig }
+            HStack(spacing: 6) {
+                Text(L10n.projectFoldersLabel)
+                Spacer()
+                Button(L10n.projectFoldersEdit) { openProjectFolders() }
+                    .buttonStyle(.plain).foregroundStyle(.blue)
+            }
+            .help(L10n.projectFoldersSubtitle)
             HStack {
                 Text(L10n.languageLabel)
                 Picker("", selection: $language) {
@@ -4690,9 +4940,7 @@ enum Main {
         // binário dentro do .app chamado direto). Args desconhecidos (flags
         // do Finder/Xcode etc.) seguem pro app normal.
         let args = Array(CommandLine.arguments.dropFirst())
-        if let cmd = args.first,
-           ["scan", "clean", "dups", "duplicates", "volumes", "disks", "index", "compare", "processes",
-            "help", "--help", "-h", "version", "--version"].contains(cmd) {
+        if let cmd = args.first, CLI.commands.contains(cmd) {
             let code = CLI.run(args)
             Analytics.cliRun(command: CLI.canonicalName(cmd), exitCode: code)
             exit(code)

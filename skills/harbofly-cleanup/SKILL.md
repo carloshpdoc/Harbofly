@@ -31,9 +31,15 @@ matches the installed version.
   app UI.
 - Safe also covers known tool leftovers in `/tmp` and `$TMPDIR` idle for 3+ days
   (Xcode `-derivedDataPath` builds, Maestro runners, pytest temp roots, Node/V8
-  compile caches). Each is re-checked right before the Trash and printed as
-  `SKIPPED` if it was used again or has an open file. Test results (`.xcresult`)
-  and Claude Code sessions stay 🟡 caution.
+  compile caches, and the per-session `cursor-sandbox-cache` folders Cursor
+  Agent abandons). Each is re-checked right before the Trash, open files
+  included, and printed as `SKIPPED` if it was used again or has an open file.
+  Test results (`.xcresult`), Claude Code sessions and anything holding a git
+  repo stay out or in 🟡 caution.
+- Build artifacts come from the user's project folders: `~/Development` plus
+  folders detected by what is inside them (or added/removed in the app).
+  `harbofly roots --json` lists them; if a project the user mentions is not
+  covered, tell them to add its folder in the app (Project folders → Edit…).
 - **Docker space is intentionally skipped** by the CLI (prune is irreversible).
 - `dups --permanent` is the one destructive path — it bypasses the Trash.
   Treat it as delete-forever and require explicit confirmation.
@@ -111,6 +117,7 @@ harbofly compare <vol> [other…]         what on <vol> already exists elsewhere
                  [--apply]              removes ONLY what was proven to exist
                  [--permanent]          elsewhere (destructive without Trash)
                  [--json]
+harbofly roots [--json]                 project folders searched for build artifacts
 harbofly version
 ```
 

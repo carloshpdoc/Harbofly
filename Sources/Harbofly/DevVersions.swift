@@ -46,6 +46,27 @@ enum DevVersions {
         return installed.filter { !keep.contains($0) }.sorted { isNewer($1, than: $0) }
     }
 
+    /// Versões que algum processo está executando agora: o executável mora em
+    /// `<dir>/<versão>/…` (ou é o próprio `<dir>/<versão>`, como no Claude Code).
+    /// O worker do app Cursor roda o `node` da versão com que abriu, mesmo depois
+    /// de o symlink passar a apontar para uma mais nova.
+    static func versionsRunning(executables: [String], under dir: String) -> Set<String> {
+        let base = dir.hasSuffix("/") ? dir : dir + "/"
+        return Set(executables.compactMap { path in
+            guard path.hasPrefix(base) else { return nil }
+            return path.dropFirst(base.count).split(separator: "/").first.map(String.init)
+        })
+    }
+
+    /// Versões de um agente a manter: a ativa (pelo link ou pelo lock de sessão)
+    /// mais as que algum processo roda. nil = a ativa não foi identificada, e aí
+    /// nada é oferecido: um processo rodando não faz as vezes da ativa (um daemon
+    /// antigo vivo deixaria a ativa de verdade ser oferecida).
+    static func agentVersionsToKeep(active: Set<String>, running: Set<String>, installed: [String]) -> Set<String>? {
+        guard !active.isDisjoint(with: installed) else { return nil }
+        return active.union(running)
+    }
+
     /// Runtimes (Node, Python, tuist…): dentro da mesma série (os primeiros
     /// `seriesDepth` números: 1 = major, 2 = major.minor) fica a mais nova; as
     /// superadas podem sair. As em uso nunca saem. Nome sem número fica.

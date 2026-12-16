@@ -57,6 +57,7 @@ harbofly compare /Volumes/T7 --subtrees   # folders duplicated in full
 harbofly compare /Volumes/T7 --apply      # remove only what was proven to exist elsewhere
 
 harbofly processes           # leftover dev processes still running (read-only)
+harbofly roots               # project folders searched for build artifacts
 ```
 
 The CLI only ever touches the 🟢 safe tier and always goes through the Trash.
@@ -74,7 +75,7 @@ install per agent.
 
 ## Features
 
-- **Auto-discovery**: scans `~/Development` for build artifacts across 20+ stacks — `node_modules`, `.build`, `target` (Rust/Maven/SBT), `.gradle`, `.dart_tool`, `vendor` (Go/PHP), `bin`/`obj` (.NET), `_build` (Elixir), `.terraform`, `.godot`, `zig-out` and more (generic names are guarded by the ecosystem's marker file, so your own folders are never touched), plus 25+ known cache locations — package managers (npm, pnpm, Bun, Gradle, Maven, Cargo, Go, Flutter, pip, uv, CocoaPods, Homebrew…), editors (VS Code, Cursor, JetBrains) and **AI tools** (Ollama, Hugging Face, LM Studio model weights). Zero path config.
+- **Auto-discovery**: finds your project folders on its own (`~/Development`, and any folder in your home that holds projects, whatever its name: `~/Projects`, `~/code`, `~/AndroidStudioProjects`…; you can add or remove folders in **Project folders → Edit…**) and scans them for build artifacts across 20+ stacks — `node_modules`, `.build`, `target` (Rust/Maven/SBT), `.gradle`, `.dart_tool`, `vendor` (Go/PHP), `bin`/`obj` (.NET), `_build` (Elixir), `.terraform`, `.godot`, `zig-out` and more (generic names are guarded by the ecosystem's marker file, so your own folders are never touched; Rust's `target` is also recognized by the tag Cargo writes inside it, even deep in a monorepo or without a `Cargo.toml` next to it), plus 25+ known cache locations — package managers (npm, pnpm, Bun, Gradle, Maven, Cargo, Go, Flutter, pip, uv, CocoaPods, Homebrew…), editors (VS Code, Cursor, JetBrains) and **AI tools** (Ollama, Hugging Face, LM Studio model weights). Zero path config.
 - **Every disk you plug in**: a resizable **Disks** window lists each mounted volume — external drive, USB stick, card — with its own free space, and reads it to show where the bulk is, by folder, by extension and by size. Then it compares one disk against the others and splits the result in three: what **already exists on another disk** (proven byte for byte, so freeing it here loses nothing), what **repeats inside that same disk**, and what **only exists there** — the part a migration has to carry, not delete. Folders duplicated in full collapse into a single line, because on a backup disk the duplicate is the tree, not the file. Every count closes: files read + skipped + failed = files visited, with the reason for each, so "nothing found" can never be a silent bug.
 - **Per-project DerivedData**: each Xcode project's build folder shows up on its own, resolved to the workspace that owns it.
 - **Stale project detection**: projects with no activity for 90+ days get a badge — and a red warning if they hold **uncommitted or unpushed work** (read from your local git, fully offline).
@@ -87,17 +88,17 @@ install per agent.
 - **Search and sort** in the cleaner and apps lists; the cleaner's sections can be collapsed and reordered by dragging.
 - **macOS purgeable space, explained**: shows how much space Time Machine snapshots and system caches hold — the classic "I deleted 20 GB and Finder shows nothing" — plus how many local snapshots exist and how old the oldest one is.
 - **Free the safe tier in one click**: after a scan, a banner shows how much the 🟢 tier frees and opens the usual confirmation.
-- **Old versions of AI coding agents**: Claude Code, Cursor agent and Codex keep a copy of every version they update to. Harbofly offers the old ones, keeping the active version, the newest one and any version a running session still uses.
+- **Old versions of AI coding agents**: Claude Code, Cursor agent (the terminal one and the one the Cursor app installs for itself) and Codex keep a copy of every version they update to. Harbofly offers the old ones, keeping the active version, the newest one and any version a running process still uses.
 - **Superseded runtimes**: Node, Python and other runtimes installed through nvm, mise, pyenv or uv that a newer version of the same series replaced (🟡: a project may pin the old one; pyenv versions holding virtualenvs are never offered).
 - **App updates left behind**: downloaded installers of Electron/Squirrel apps (`*.ShipIt`, `*-updater` in `~/Library/Caches`).
 - **Application Support by app**: the big folder is split per app, and folders no installed app matches are flagged as possible leftovers (read-only).
 - **Duplicates without deleting**: besides moving copies to the Trash, the duplicate finder can turn a copy into an **APFS clone** of the original — both files stay, the disk stores the data once. Content is re-verified byte for byte right before the swap, and the copy keeps its permissions, tags and dates.
-- **Leftover dev processes ("Running" tab)**: dev servers and MCP servers whose terminal is already gone, AI agent sessions open for days, idle Gradle/Kotlin daemons and booted simulators, grouped by project with their real memory use. Stopping asks the process to quit normally; only true orphans with no open port stop in one click, everything else asks first and shows the port.
+- **Leftover dev processes ("Running" tab)**: dev servers and MCP servers whose terminal is already gone, AI agent sessions open for days, idle Gradle/Kotlin daemons and booted simulators, grouped by project with their real memory use (as in Activity Monitor, the process plus its children, with the split shown: "200 MB itself + 29 child processes"). Stopping asks the process to quit normally; only true orphans with no open port stop in one click, everything else asks first and shows the port.
 - **Your year on Harbofly**: a recap of the year (GB freed, rhythm, biggest cleanup, top offender, when you use it, what auto-clean did for you, your dev profile) with an image to share. Opens from the History tab in December and January.
 - **Hibernate idle projects**: the build folder (e.g. `node_modules`) of a project untouched for 90+ days can be compressed into a .zip the app keeps, and the original goes to the Trash only after the zip is verified (same file count and a CRC check of every entry). Restore from History brings it back exactly, never over a folder that came back in the meantime.
 - **Disk-full forecast**: from free-space samples kept only on your Mac, History shows how many days until the disk reaches the alert limit at the current pace; the header and an early notification warn when it gets close.
 - **Faster scans**: the scan steps run in parallel (40 s to 11 s on the maintainer's Mac), the header shows how many steps are left, and a slow scan is no longer cut off as "done" while it is still working.
-- **Leftovers in temporary folders**: builds, test output and old sessions left in `/tmp` and your `$TMPDIR` idle for a day or more are listed with what they are and how long they have been idle. Xcode build folders, test runners and runtime compile caches idle for 3 days or more count as safe, so auto-clean and quick clean pick them up; test results, old sessions and unknown files always wait for you. Nothing a program still has open, nothing with a socket or a git repo inside; they always go to the Trash and are re-checked right before.
+- **Leftovers in temporary folders**: builds, test output and old sessions left in `/tmp` and your `$TMPDIR` idle for a day or more are listed with what they are and how long they have been idle. That includes the cache Cursor Agent creates for each session in `cursor-sandbox-cache` and then abandons (it reached 45 GB on one Mac). Xcode build folders, test runners, runtime compile caches and abandoned Cursor sandbox caches idle for 3 days or more count as safe, so auto-clean and quick clean pick them up; test results, old sessions and unknown files always wait for you. Nothing a program still has open, nothing with a socket or a git repo inside (bare repos included, whatever their name); they always go to the Trash and are re-checked item by item right before, open files included.
 - **What is new since you last looked**: items that showed up since you last had the list open get a **New** badge, and a collapsed group opens by itself when it has one. Kept only on your Mac.
 - **7 languages**: Português, English, Español, Français, Deutsch, 中文, 한국어 — switching instantly.
 - **In-app feedback**: a bug or idea goes straight to the maintainer, no account needed.
@@ -124,8 +125,8 @@ Since it's a tool that deletes files, it's built to be trustworthy:
 
 ## What it scans
 
-**`~/Development`** (auto-discovery, up to depth 3):
-`build`, `.build`, `node_modules`, `Pods`, `DerivedData`, all classified 🟢 Safe.
+**Project folders** (`~/Development` plus the ones found on their own or added by you; `harbofly roots` lists them), up to depth 3:
+`build`, `.build`, `node_modules`, `Pods`, `DerivedData` and the other stacks above, all classified 🟢 Safe. Cargo's `target` is also found down to depth 6.
 
 **`~/Library`** (known targets):
 
@@ -144,7 +145,7 @@ Since it's a tool that deletes files, it's built to be trustworthy:
 | `Containers/com.apple.CoreDevice.CoreDeviceService/…/AppInstallationBinaryDeltas` | 🟢 | Xcode incremental install packages for devices (needs Full Disk Access to be seen) |
 | `Developer/Toolchains-disabled` | 🟡 | Xcode toolchains you disabled |
 | `Application Support/Claude/vm_bundles` | 🟡 | Claude Desktop virtual machine image |
-| `~/.local/share/claude/versions`, `cursor-agent/versions`, `~/.codex/…/releases` | 🟢 | Old AI agent versions (not the active, newest or in-use ones) |
+| `~/.local/share/claude/versions`, `cursor-agent/versions` (also the Cursor app's own copy), `~/.codex/…/releases` | 🟢 | Old AI agent versions (not the active, newest or in-use ones) |
 | `~/.nvm`, `~/.local/share/mise`, `~/.pyenv`, `~/.local/share/uv/python` | 🟡 | Runtime versions superseded in the same series |
 
 **Informative (read-only, never deleted):** `Library/Developer/CoreSimulator`, `Library/Application Support`, `Downloads`.

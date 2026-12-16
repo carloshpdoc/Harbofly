@@ -106,6 +106,8 @@ final class DevProcessesTests: XCTestCase {
         XCTAssertEqual(r.first?.tier, .caution)
         XCTAssertEqual(r.first?.title, "claude 2.1.325")
         XCTAssertEqual(r.first?.footprint, 350, "soma a árvore")
+        XCTAssertEqual(r.first?.ownFootprint, 300, "a parte do próprio processo, pra linha dizer")
+        XCTAssertEqual(r.first?.processCount, 2)
     }
 
     func testBuildDaemonNeedsMinimumAge() {

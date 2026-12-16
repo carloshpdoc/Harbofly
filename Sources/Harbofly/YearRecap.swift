@@ -32,7 +32,7 @@ struct YearRecap: Equatable {
                  "CocoaPods", "XCTestDevices", "AppInstallationBinaryDeltas",
                  "Toolchains-disabled", "iOS DeviceSupport", "CoreSimulator"],
         .web: ["node_modules", ".npm", "npm", "pnpm", "Yarn", ".next", "_cacache", "Bun"],
-        .ai: ["ClaudeCode", "CursorAgent", "Codex", "vm_bundles", "huggingface", "models", "Ollama"],
+        .ai: ["ClaudeCode", "CursorAgent", "CursorAgentApp", "Codex", "vm_bundles", "huggingface", "models", "Ollama"],
     ]
     /// Fatia mínima dos bytes do ano pra cravar um perfil; abaixo disso, "generalista".
     static let profileMinShare = 0.25

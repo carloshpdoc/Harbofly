@@ -57,6 +57,7 @@ harbofly compare /Volumes/T7 --subtrees   # pastas duplicadas por inteiro
 harbofly compare /Volumes/T7 --apply      # remove só o que foi provado existir em outro lugar
 
 harbofly processes           # processos de dev que ficaram rodando (só leitura)
+harbofly roots               # pastas de projeto onde procura artifacts de build
 ```
 
 O CLI só toca no tier 🟢 seguro e sempre passa pela Lixeira.
@@ -66,7 +67,7 @@ Instalou pelo DMG? Rode `/Applications/Harbofly.app/Contents/MacOS/Harbofly scan
 
 ## Features
 
-- **Auto-discovery**: varre `~/Development` procurando artifacts de build de 20+ stacks — `node_modules`, `.build`, `target` (Rust/Maven/SBT), `.gradle`, `.dart_tool`, `vendor` (Go/PHP), `bin`/`obj` (.NET), `_build` (Elixir), `.terraform`, `.godot`, `zig-out` e mais (nomes genéricos só contam com o arquivo-marcador do ecossistema ao lado, então suas pastas nunca são tocadas), mais 25+ locais de cache conhecidos — package managers (npm, pnpm, Bun, Gradle, Maven, Cargo, Go, Flutter, pip, uv, CocoaPods, Homebrew…), editores (VS Code, Cursor, JetBrains) e **ferramentas de IA** (pesos de modelo do Ollama, Hugging Face, LM Studio). Zero config de path.
+- **Auto-discovery**: acha sozinho suas pastas de projeto (`~/Development` e qualquer pasta da sua home que tenha projetos, com o nome que for: `~/Projects`, `~/code`, `~/AndroidStudioProjects`…; dá pra acrescentar ou tirar pastas em **Pastas de projeto → Ajustar…**) e procura nelas artifacts de build de 20+ stacks — `node_modules`, `.build`, `target` (Rust/Maven/SBT), `.gradle`, `.dart_tool`, `vendor` (Go/PHP), `bin`/`obj` (.NET), `_build` (Elixir), `.terraform`, `.godot`, `zig-out` e mais (nomes genéricos só contam com o arquivo-marcador do ecossistema ao lado, então suas pastas nunca são tocadas; o `target` do Rust também é reconhecido pela etiqueta que o próprio Cargo grava nele, mesmo no fundo de um monorepo ou sem `Cargo.toml` ao lado), mais 25+ locais de cache conhecidos — package managers (npm, pnpm, Bun, Gradle, Maven, Cargo, Go, Flutter, pip, uv, CocoaPods, Homebrew…), editores (VS Code, Cursor, JetBrains) e **ferramentas de IA** (pesos de modelo do Ollama, Hugging Face, LM Studio). Zero config de path.
 - **Todo disco que você conecta**: uma janela **Discos** redimensionável lista cada volume montado — HD externo, pen drive, cartão — com o espaço livre dele, e lê o disco para mostrar onde está o volume de dados, por pasta, por extensão e por tamanho. Depois compara um disco com os outros e separa em três: o que **já existe em outro disco** (provado byte a byte, então liberar aqui não perde nada), o que **repete dentro do próprio disco**, e o que **só existe ali** — a parte que uma migração tem de levar, não apagar. Pasta duplicada por inteiro vira uma linha só, porque em disco de backup a duplicata é a árvore, não o arquivo. E toda conta fecha: lidos + fora da conta + com erro = visitados, com o motivo de cada um, para que "não achei nada" nunca possa ser um bug calado.
 - **DerivedData por projeto**: a pasta de build de cada projeto Xcode aparece separada, resolvida pro workspace dono.
 - **Detecção de projetos parados**: projeto sem atividade há 90+ dias ganha selo — e alerta vermelho se tiver **trabalho não commitado ou não pushado** (lido do git local, 100% offline).
@@ -79,17 +80,17 @@ Instalou pelo DMG? Rode `/Applications/Harbofly.app/Contents/MacOS/Harbofly scan
 - **Busca e ordenação** nas listas de limpeza e de apps; as seções da limpeza podem ser recolhidas e reordenadas arrastando.
 - **Espaço purgeável do macOS, explicado**: mostra quanto os snapshots do Time Machine e caches de sistema ocupam — o clássico "apaguei 20 GB e o Finder não mostra" — e quantos snapshots locais existem e de quando é o mais antigo.
 - **Liberar o tier seguro em um clique**: depois do scan, uma faixa mostra quanto o tier 🟢 libera e abre a confirmação de sempre.
-- **Versões antigas de agentes de IA**: Claude Code, Cursor agent e Codex guardam uma cópia de cada versão que instalam. O Harbofly oferece as antigas, mantendo a versão ativa, a mais nova e qualquer versão que uma sessão aberta ainda usa.
+- **Versões antigas de agentes de IA**: Claude Code, Cursor agent (o do terminal e o que o app Cursor instala para si) e Codex guardam uma cópia de cada versão que instalam. O Harbofly oferece as antigas, mantendo a versão ativa, a mais nova e qualquer versão que um processo aberto ainda usa.
 - **Runtimes superados**: Node, Python e outros runtimes instalados via nvm, mise, pyenv ou uv que uma versão mais nova da mesma série substituiu (🟡: um projeto pode estar fixado na antiga; versão do pyenv com virtualenvs nunca é oferecida).
 - **Atualizações de apps que ficaram pra trás**: instaladores baixados de apps Electron/Squirrel (`*.ShipIt`, `*-updater` em `~/Library/Caches`).
 - **Application Support por app**: a pasta grande aparece separada por app, e pastas sem app instalado correspondente são marcadas como possível sobra (só leitura).
 - **Duplicados sem apagar**: além de mandar cópias pra Lixeira, o buscador de duplicados pode transformar uma cópia num **clone APFS** do original — os dois arquivos ficam, o disco guarda os dados uma vez só. O conteúdo é reconferido byte a byte logo antes da troca, e a cópia mantém permissões, etiquetas e datas.
-- **Sobras de dev em execução (aba "Em execução")**: dev servers e servidores MCP cujo terminal já fechou, sessões de agente de IA abertas há dias, daemons do Gradle/Kotlin ociosos e simuladores ligados, agrupados por projeto com a memória real. Encerrar pede pro processo sair normalmente; só órfão de verdade sem porta aberta sai com um clique, o resto confirma antes e mostra a porta.
+- **Sobras de dev em execução (aba "Em execução")**: dev servers e servidores MCP cujo terminal já fechou, sessões de agente de IA abertas há dias, daemons do Gradle/Kotlin ociosos e simuladores ligados, agrupados por projeto com a memória real (como no Monitor de Atividade: o processo mais os filhos dele, com a divisão à vista: "200 MB próprios + 29 processos filhos"). Encerrar pede pro processo sair normalmente; só órfão de verdade sem porta aberta sai com um clique, o resto confirma antes e mostra a porta.
 - **Seu ano no Harbofly**: um resumo do ano (GB liberados, ritmo, maior limpeza, maior vilão, quando você usa, o que a limpeza automática fez, seu perfil de dev) com imagem pra compartilhar. Abre pela aba Histórico em dezembro e janeiro.
 - **Hibernar projetos parados**: a pasta de build (ex.: `node_modules`) de um projeto parado há 90+ dias pode virar um .zip guardado pelo app, e o original só vai pra Lixeira depois do zip conferido (mesma contagem de arquivos e CRC de cada entrada). Restaurar no Histórico devolve tudo igual, nunca por cima de uma pasta que voltou nesse meio-tempo.
 - **Previsão de disco cheio**: com medidas de espaço livre guardadas só no seu Mac, o Histórico mostra em quantos dias o disco chega ao limite do alerta no ritmo atual; o cabeçalho e uma notificação antecipada avisam quando estiver perto.
 - **Scan mais rápido**: as etapas do scan rodam em paralelo (de 40 s para 11 s no Mac do mantenedor), o cabeçalho mostra quantas faltam, e um scan lento não é mais dado como concluído enquanto ainda trabalha.
-- **Sobras nas pastas temporárias**: builds, saídas de teste e sessões antigas deixadas no `/tmp` e no seu `$TMPDIR`, paradas há um dia ou mais, aparecem com o que são e há quanto tempo estão paradas. Pastas de build do Xcode, runners de teste e caches de compilação de runtime paradas há 3 dias ou mais contam como seguras, então a limpeza automática e a rápida pegam; resultados de teste, sessões antigas e o que não se reconhece sempre esperam por você. Nada que um programa ainda tenha aberto, nada com socket ou repositório git dentro; vão sempre para a Lixeira e são conferidas de novo na hora.
+- **Sobras nas pastas temporárias**: builds, saídas de teste e sessões antigas deixadas no `/tmp` e no seu `$TMPDIR`, paradas há um dia ou mais, aparecem com o que são e há quanto tempo estão paradas. Inclui o cache que o Cursor Agent cria para cada sessão em `cursor-sandbox-cache` e depois abandona (chegou a 45 GB num Mac). Pastas de build do Xcode, runners de teste, caches de compilação de runtime e caches abandonados do sandbox do Cursor parados há 3 dias ou mais contam como seguros, então a limpeza automática e a rápida pegam; resultados de teste, sessões antigas e o que não se reconhece sempre esperam por você. Nada que um programa ainda tenha aberto, nada com socket ou repositório git dentro (inclusive repo bare, com qualquer nome); vão sempre para a Lixeira e são conferidas de novo item a item na hora, arquivos abertos inclusive.
 - **O que é novo desde a última vez**: itens que apareceram desde a última vez que você viu a lista ganham o selo **Novo**, e um grupo recolhido abre sozinho quando tem um. Fica só no seu Mac.
 - **7 idiomas**: Português, English, Español, Français, Deutsch, 中文, 한국어 — com troca instantânea.
 - **Feedback in-app**: bug ou ideia vai direto pro mantenedor, sem precisar de conta.
@@ -116,8 +117,8 @@ Como é uma ferramenta que apaga arquivo, ela foi feita pra ser confiável:
 
 ## O que ele varre
 
-**`~/Development`** (auto-discovery, profundidade até 3):
-`build`, `.build`, `node_modules`, `Pods`, `DerivedData`, tudo classificado como 🟢 Seguro.
+**Pastas de projeto** (`~/Development` mais as achadas sozinhas ou acrescentadas por você; `harbofly roots` lista todas), profundidade até 3:
+`build`, `.build`, `node_modules`, `Pods`, `DerivedData` e as outras stacks acima, tudo classificado como 🟢 Seguro. O `target` do Cargo é procurado até a profundidade 6.
 
 **`~/Library`** (alvos conhecidos):
 
@@ -136,7 +137,7 @@ Como é uma ferramenta que apaga arquivo, ela foi feita pra ser confiável:
 | `Containers/com.apple.CoreDevice.CoreDeviceService/…/AppInstallationBinaryDeltas` | 🟢 | Pacotes de instalação incremental do Xcode em device (só aparece com Acesso Total ao Disco) |
 | `Developer/Toolchains-disabled` | 🟡 | Toolchains do Xcode que você desativou |
 | `Application Support/Claude/vm_bundles` | 🟡 | Imagem da máquina virtual do Claude Desktop |
-| `~/.local/share/claude/versions`, `cursor-agent/versions`, `~/.codex/…/releases` | 🟢 | Versões antigas de agentes de IA (não a ativa, a mais nova ou as em uso) |
+| `~/.local/share/claude/versions`, `cursor-agent/versions` (também a cópia do app Cursor), `~/.codex/…/releases` | 🟢 | Versões antigas de agentes de IA (não a ativa, a mais nova ou as em uso) |
 | `~/.nvm`, `~/.local/share/mise`, `~/.pyenv`, `~/.local/share/uv/python` | 🟡 | Versões de runtime superadas na mesma série |
 
 **Informativo (só leitura, nunca apaga):** `Library/Developer/CoreSimulator`, `Library/Application Support`, `Downloads`.

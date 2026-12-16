@@ -5,6 +5,13 @@ import Foundation
 /// .app, então CLI e app são sempre a mesma versão, sem target separado.
 /// Output em inglês (convenção de CLI); a UI continua nos 6 idiomas.
 enum CLI {
+    /// Primeiro argumento que faz o binário rodar como CLI; qualquer outro abre o
+    /// app. Tem de casar com os `case` de `run`.
+    static let commands: Set<String> = [
+        "scan", "clean", "dups", "duplicates", "volumes", "disks", "index", "compare", "processes", "roots",
+        "help", "--help", "-h", "version", "--version",
+    ]
+
     /// Nome do comando sem aliases, pro analytics (nunca argumentos).
     static func canonicalName(_ cmd: String) -> String {
         switch cmd {
@@ -44,6 +51,8 @@ enum CLI {
                            json: args.contains("--json"))
         case "processes":
             return processes(json: args.contains("--json"))
+        case "roots":
+            return roots(json: args.contains("--json"))
         case "version", "--version":
             print("\(AppInfo.name) \(AppInfo.version) (build \(AppInfo.build))")
             return 0
@@ -138,13 +147,12 @@ enum CLI {
         var freed: Int64 = 0
         var cleaned = 0
         var byCategory: [String: Int64] = [:]
-        // Temporário seguro: mesma rechecagem do app na hora de apagar.
-        let openNow: [String]? = !dryRun && eligible.contains { $0.isTemp } ? TempFiles.openPaths() : nil
         for t in eligible {
             if dryRun {
                 print("would trash:  \(pad(fmt(t.bytes)))  \(t.displayLabel)")
                 freed += t.bytes
-            } else if t.isTemp, let refusal = TempFiles.refusal(t.url, tier: t.tier, open: openNow) {
+            } else if t.isTemp, let refusal = TempFiles.refusal(t.url, tier: t.tier, open: TempFiles.openPaths()) {
+                // Temporário seguro: mesma rechecagem do app, com os arquivos abertos medidos item a item.
                 print(refusal == .gone ? "gone:     \(t.displayLabel)"
                                        : "SKIPPED:  \(t.displayLabel) — in use since the scan, or open files could not be checked")
             } else if (try? FileManager.default.trashItem(at: t.url, resultingItemURL: nil)) != nil {
@@ -498,6 +506,32 @@ enum CLI {
 
     /// Lista as sobras de dev em execução. Só leitura: encerrar fica no app,
     /// onde cada item passa por confirmação.
+    /// Pastas de projeto onde `scan` procura build artifacts: as detectadas
+    /// sozinhas e as que o usuário acrescentou ou tirou no app.
+    private static func roots(json: Bool) -> Int32 {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let folders = DevRoots.folders(home: home)
+        if json {
+            let rows: [[String: Any]] = folders.map {
+                ["path": $0.url.path, "origin": $0.origin.rawValue, "searched": !$0.excluded]
+            }
+            if let d = try? JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys]) {
+                print(String(decoding: d, as: UTF8.self))
+            }
+            return 0
+        }
+        if folders.isEmpty {
+            print("No project folder found. Add one in the app (Project folders → Edit…).")
+            return 0
+        }
+        for f in folders {
+            let state = f.excluded ? "skipped " : "searched"
+            print("\(state)  \(f.origin.rawValue.padding(toLength: 8, withPad: " ", startingAt: 0))  "
+                  + f.url.path.replacingOccurrences(of: home.path, with: "~"))
+        }
+        return 0
+    }
+
     private static func processes(json: Bool) -> Int32 {
         guard let snap = DevProcessProbe.snapshot() else {
             fputs("error: could not read the full process list\n", stderr)
@@ -511,7 +545,8 @@ enum CLI {
             let rows: [[String: Any]] = items.map { i in
                 var r: [String: Any] = ["kind": i.kind.rawValue, "tier": i.tier == .safe ? "safe" : "caution",
                                         "pid": i.pid, "title": i.title, "ports": i.ports,
-                                        "footprint": i.footprint, "ageSeconds": Int(i.ageSeconds)]
+                                        "footprint": i.footprint, "ownFootprint": i.ownFootprint,
+                                        "processCount": i.processCount, "ageSeconds": Int(i.ageSeconds)]
                 if let p = i.project { r["project"] = p }
                 if let u = i.simulatorUDID { r["udid"] = u }
                 return r
@@ -560,6 +595,8 @@ enum CLI {
                                            dev servers, MCP helpers, old agent sessions,
                                            build daemons, booted simulators). Read-only:
                                            stopping them is done in the app.
+          harbofly roots [--json]          project folders searched for build artifacts
+                                           (found on their own, or added/removed in the app)
           harbofly version                 print version
 
         Anonymous usage stats: one event per command (name and exit status only).
