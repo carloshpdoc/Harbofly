@@ -2987,8 +2987,10 @@ struct ContentView: View {
     @AppStorage(Prefs.recapPromptYear) private var recapPromptYear = 0
     @State private var pixCopied = false
     @State private var showFeedback = false
-    /// Tela "Pastas de projeto" e a lista que ela mostra (lida ao abrir).
-    @State private var showProjectFolders = false
+    /// Tela de Ajustes (no lugar da lista da limpeza) e a seção para onde ela
+    /// abre rolada. As pastas de projeto são lidas ao abrir a aba e os Ajustes.
+    @State private var showSettings = false
+    @State private var settingsAnchor: String?
     @State private var projectFolders: [DevRoots.Folder] = []
     @State private var projectFoldersChanged = false
     @State private var projectFolderRefused = false
@@ -3099,21 +3101,18 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             VStack(alignment: .leading, spacing: 10) {
-                Picker("", selection: $pane) {
-                    Text(L10n.paneCleaner).tag(Pane.cleaner)
-                    Text(L10n.paneMap).tag(Pane.map)
-                    Text(L10n.paneDuplicates).tag(Pane.duplicates)
-                    Text(L10n.paneUninstall).tag(Pane.uninstall)
-                    Text(L10n.paneStartup).tag(Pane.startup)
-                    Text(L10n.paneProcesses).tag(Pane.processes)
-                    Text(L10n.paneStats).tag(Pane.stats)
-                }
-                .pickerStyle(.segmented).labelsHidden()
+                paneTabs
 
-                if pane == .cleaner {
+                if pane == .cleaner && showSettings {
+                    settingsView
+                } else if pane == .cleaner {
                     header
-                    Divider()
+                    if !scanner.worktreeUndo.isEmpty { worktreeUndoBanner }
+                    if showQuickClean { quickCleanBanner }
+                    projectFoldersCard
                     listSection
+                    autoCleanStatus
+                    if let recap = recapPromptRecap { yearRecapBanner(recap) }
                     Divider()
                     footer
                 } else if pane == .map {
@@ -3136,17 +3135,16 @@ struct ContentView: View {
             .padding(12)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
                 // Só na aba Limpeza, que é a que tem a lista que cede altura.
-                guard pane == .cleaner else { return }
+                guard pane == .cleaner && !showSettings else { return }
                 let chrome = height - cleanerListHeight
                 if abs(chrome - cleanerChromeHeight) > 1 { cleanerChromeHeight = chrome }
             }
-            .disabled(confirming || showSupport || showFeedback || showAutoOffer || showProjectFolders || yearRecap != nil)
+            .disabled(confirming || showSupport || showFeedback || showAutoOffer || yearRecap != nil)
 
             if confirming { confirmOverlay }
             if showAutoOffer { autoCleanOfferOverlay }
             if showSupport { supportOverlay }
             if showFeedback { feedbackOverlay }
-            if showProjectFolders { projectFoldersOverlay }
             if let recap = yearRecap {
                 ZStack {
                     Color.black.opacity(0.4).ignoresSafeArea()
@@ -3163,9 +3161,11 @@ struct ContentView: View {
             PriceFeed.refreshIfDue()   // o app fica aberto por semanas: checa ao abrir também
             if scanner.targets.isEmpty { scanner.scan(trigger: "open") }
             scanner.cleanerVisible = (pane == .cleaner)
+            projectFolders = DevRoots.folders(home: FileManager.default.homeDirectoryForCurrentUser)
         }
         .onReceive(timer) { _ in scanner.scan(trigger: "timer") }
         .onChange(of: pane) { _, p in
+            if showSettings { closeSettings() }
             scanner.cleanerVisible = (p == .cleaner)
             let name: String
             switch p {
@@ -3454,6 +3454,17 @@ struct ContentView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    // A pergunta na hora em que a pessoa acabou de ver o resultado:
+                    // escondida no rodapé, a tela de mensagem quase não era aberta.
+                    Button {
+                        showSupport = false
+                        manualSupport = false
+                        Analytics.feedbackOpened(from: "after_clean")
+                        showFeedback = true
+                    } label: {
+                        Label(L10n.feedbackCta, systemImage: "bubble.left")
+                    }
+                    .buttonStyle(.plain).foregroundStyle(Color.accentColor)
                 }
 
                 if askDonate {
@@ -3598,11 +3609,14 @@ struct ContentView: View {
 
     // MARK: pastas de projeto
 
-    private func openProjectFolders() {
+    /// Abre os Ajustes, rolados até `anchor` ("pastas", "auto") se pedido.
+    private func openSettings(_ anchor: String? = nil) {
         projectFolders = DevRoots.folders(home: FileManager.default.homeDirectoryForCurrentUser)
         projectFoldersChanged = false
         projectFolderRefused = false
-        showProjectFolders = true
+        settingsAnchor = anchor
+        showSettings = true
+        Analytics.uiChanged(kind: "settings", value: anchor ?? "opened")
     }
 
     private func reloadProjectFolders() {
@@ -3610,14 +3624,27 @@ struct ContentView: View {
         projectFoldersChanged = true
     }
 
-    /// Fecha a tela; se a lista mudou, varre de novo para os itens refletirem.
+    private func closeSettings() {
+        showSettings = false
+        rescanIfFoldersChanged()
+    }
+
+    /// Se as pastas de projeto mudaram, varre de novo para os itens refletirem.
     /// Um scan em andamento é descartado (com o auto-clean que viria depois
     /// dele): começou com as pastas antigas.
-    private func closeProjectFolders() {
-        showProjectFolders = false
+    private func rescanIfFoldersChanged() {
         guard projectFoldersChanged, !scanner.deleting else { return }
+        projectFoldersChanged = false
         _ = scanner.abandonInFlightScan()
         scanner.scan()
+    }
+
+    /// O botão do cartão na limpeza: acrescenta e já varre de novo.
+    private func addProjectFolderFromCard() {
+        projectFoldersChanged = false
+        projectFolderRefused = false
+        addProjectFolder()
+        rescanIfFoldersChanged()
     }
 
     private func addProjectFolder() {
@@ -3633,44 +3660,6 @@ struct ContentView: View {
         projectFolderRefused = refused
         Analytics.uiChanged(kind: "project_folders", value: refused ? "refused" : "added")
         reloadProjectFolders()
-    }
-
-    private var projectFoldersOverlay: some View {
-        overlayCard {
-            VStack(spacing: 12) {
-                Image(systemName: "folder.badge.gearshape")
-                    .font(.system(size: 36)).foregroundStyle(.tint)
-                Text(L10n.projectFoldersLabel).font(.headline)
-                Text(L10n.projectFoldersSubtitle)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                if projectFolders.isEmpty {
-                    Text(L10n.projectFoldersNone)
-                        .font(.callout).foregroundStyle(.secondary)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(projectFolders) { f in projectFolderRow(f) }
-                        }
-                    }
-                    .frame(maxHeight: 220)
-                }
-                if projectFolderRefused {
-                    Text(L10n.projectFolderRefused)
-                        .font(.caption).foregroundStyle(.orange)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Button(L10n.projectFoldersAdd) { addProjectFolder() }
-                Button {
-                    closeProjectFolders()
-                } label: {
-                    Text(L10n.close).frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-            }
-        }
     }
 
     private func projectFolderRow(_ f: DevRoots.Folder) -> some View {
@@ -3775,37 +3764,42 @@ struct ContentView: View {
         }.joined(separator: "\n")
     }
 
+    /// Espaço livre em destaque e quanto dá para recuperar; varrer de novo,
+    /// Ajustes e abrir em janela ficam em botões pequenos no topo.
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Image(systemName: "internaldrive")
-                Text(AppInfo.name).font(.headline)
-                Spacer()
+            HStack(spacing: 6) {
+                if let d = scanner.lastScan {
+                    Text(L10n.updatedAt(d.formatted(date: .omitted, time: .shortened)))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if scanner.scanning || scanner.deleting || scanner.scanProgress != nil {
                     ProgressView().controlSize(.small)
                 }
-                Button { openMainWindow() } label: {
-                    Image(systemName: "macwindow")
+                // Enquanto o scan roda (inclusive depois que o watchdog liberou a UI),
+                // diz que a lista ainda pode mudar, em vez de parecer concluída.
+                if let p = scanner.scanProgress, p.total > 0 {
+                    Text(L10n.scanProgress(done: p.done, total: p.total))
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .help(L10n.openInWindow)
+                Spacer()
+                headerButton("arrow.clockwise", help: L10n.rescan) { scanner.scan(trigger: "button") }
+                    .disabled(scanner.scanning || scanner.deleting)
+                headerButton("gearshape", help: L10n.settingsTitle) { openSettings() }
+                headerButton("macwindow", help: L10n.openInWindow) { openMainWindow() }
+            }
+            HStack(alignment: .lastTextBaseline, spacing: 6) {
+                Text(fmt(scanner.freeBytes)).font(.system(size: 26, weight: .bold)).monospacedDigit()
+                Text(L10n.freeOfShort(fmt(scanner.totalBytes))).font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text(fmt(reclaimable)).font(.headline).monospacedDigit()
+                        .foregroundStyle(reclaimable > 0 ? .green : .secondary)
+                    Text(L10n.canRecover).font(.caption2).foregroundStyle(.secondary)
+                }
             }
             ProgressView(value: 1 - freeRatio)
                 .tint(freeRatio < 0.1 ? .red : (freeRatio < 0.2 ? .orange : .accentColor))
-            HStack {
-                Text(L10n.freeOfTotal(free: fmt(scanner.freeBytes), total: fmt(scanner.totalBytes)))
-                    .font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Text(L10n.reclaimable(fmt(reclaimable)))
-                    .font(.caption).bold()
-                    .foregroundStyle(reclaimable > 0 ? .green : .secondary)
-            }
-            // Enquanto o scan roda (inclusive depois que o watchdog liberou a UI),
-            // diz que a lista ainda pode mudar, em vez de parecer concluída.
-            if let p = scanner.scanProgress, p.total > 0 {
-                Text(L10n.scanProgress(done: p.done, total: p.total))
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
             if hibernation.busyPath != nil {
                 Label(L10n.hibernating, systemImage: "archivebox")
                     .font(.caption2).foregroundStyle(.secondary)
@@ -3855,9 +3849,6 @@ struct ContentView: View {
                     .background(Color.gray.opacity(0.12)).clipShape(Capsule())
                     .fixedSize()
                 }
-                if !scanner.worktreeUndo.isEmpty { worktreeUndoBanner }
-                if let recap = recapPromptRecap { yearRecapBanner(recap) }
-                if showQuickClean { quickCleanBanner }
                 ScrollView {
                     // Cabeçalho do grupo fica preso no topo enquanto os itens dele rolam.
                     LazyVStack(alignment: .leading, spacing: 6, pinnedViews: [.sectionHeaders]) {
@@ -4173,9 +4164,9 @@ struct ContentView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(8)
-        .background(Color.green.opacity(0.10))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .padding(10)
+        .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.green.opacity(0.35)))
         .onAppear { Analytics.quickClean("shown") }
     }
 
@@ -4663,107 +4654,271 @@ struct ContentView: View {
                     .disabled(selection.isEmpty)
                 }
             }
-            HStack {
-                Button(L10n.rescan) { scanner.scan(trigger: "button") }.disabled(scanner.scanning || scanner.deleting)
-                if let d = scanner.lastScan {
-                    Text(L10n.updatedAt(d.formatted(date: .omitted, time: .shortened)))
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text("v\(AppInfo.version) (\(AppInfo.build))")
-                    .font(.caption2).foregroundStyle(.tertiary)
-                    .help("Build \(AppInfo.build)")
-                Button(L10n.quit) { NSApp.terminate(nil) }
-            }
-            Divider()
-            HStack(spacing: 6) {
-                Toggle(L10n.notifyBelow, isOn: $notifyEnabled)
-                    .toggleStyle(.checkbox)
-                Picker("", selection: $notifyThreshold) {
-                    Text("5%").tag(0.05)
-                    Text("10%").tag(0.10)
-                    Text("15%").tag(0.15)
-                    Text("20%").tag(0.20)
-                }
-                .labelsHidden()
-                .frame(width: 66)
-                .disabled(!notifyEnabled)
-                Spacer()
-            }
-            HStack(spacing: 6) {
-                Toggle(L10n.worktreeReminderToggle, isOn: $worktreeReminderEnabled)
-                    .toggleStyle(.checkbox)
-                Picker("", selection: $worktreeIdleDays) {
-                    ForEach([1, 3, 7, 14, 30], id: \.self) { Text(L10n.daysShort($0)).tag($0) }
-                }
-                .labelsHidden()
-                .frame(width: 80)
-                Spacer()
-            }
-            .help(L10n.worktreeIdleHelp)
-            HStack {
-                Toggle(L10n.autoCleanToggle, isOn: $autoCleanEnabled)
-                    .toggleStyle(.checkbox)
-                Spacer()
-            }
-            if autoCleanEnabled { autoCleanConfig }
-            HStack(spacing: 6) {
-                Button(L10n.projectFoldersEdit) { openProjectFolders() }
-                    .buttonStyle(.plain).foregroundStyle(.blue)
-                Spacer()
-            }
-            .help(L10n.projectFoldersSubtitle)
-            HStack {
-                Text(L10n.languageLabel)
-                Picker("", selection: $language) {
-                    Text(L10n.langSystem).tag("system")
-                    Text("Português").tag("pt")
-                    Text("English").tag("en")
-                    Text("Español").tag("es")
-                    Text("Français").tag("fr")
-                    Text("Deutsch").tag("de")
-                    Text("简体中文").tag("zh")
-                    Text("한국어").tag("ko")
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .fixedSize()
-                Spacer()
-            }
-            if updater.isAvailable {
-                HStack {
-                    Toggle(L10n.autoUpdateToggle,
-                           isOn: Binding(get: { updater.autoCheck }, set: { updater.setAuto($0) }))
-                        .toggleStyle(.checkbox)
-                    Spacer()
-                    Button(L10n.checkNow) { updater.check() }
-                        .buttonStyle(.plain).foregroundStyle(.blue)
-                }
-            }
-            HStack {
-                Toggle(L10n.openAtLogin, isOn: $launchAtLogin)
-                    .toggleStyle(.checkbox)
-                    .onChange(of: launchAtLogin) { _, on in setLoginItem(on) }
-                Spacer()
-                Button {
-                    Analytics.feedbackOpened()
-                    showFeedback = true
-                } label: {
-                    Label(L10n.feedbackCta, systemImage: "bubble.left").font(.caption)
+        }
+    }
+
+    // MARK: repaginação 1.19: abas, pastas de projeto, Ajustes
+
+    /// Abas com ícone e nome: sete nomes num controle segmentado ficavam apertados.
+    private var paneTabs: some View {
+        let tabs: [(Pane, String, String)] = [
+            (.cleaner, L10n.paneCleaner, "sparkles"),
+            (.map, L10n.paneMap, "chart.pie"),
+            (.duplicates, L10n.paneDuplicates, "doc.on.doc"),
+            (.uninstall, L10n.paneUninstall, "square.grid.2x2"),
+            (.startup, L10n.paneStartup, "power"),
+            (.processes, L10n.paneProcesses, "waveform.path.ecg"),
+            (.stats, L10n.paneStats, "clock.arrow.circlepath"),
+        ]
+        return HStack(spacing: 2) {
+            ForEach(tabs, id: \.0) { item in
+                let on = pane == item.0
+                Button { pane = item.0 } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: item.2).font(.system(size: 15, weight: on ? .semibold : .regular))
+                        Text(item.1).font(.system(size: 10, weight: on ? .semibold : .regular))
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .foregroundStyle(on ? Color.primary : Color.secondary)
+                    .background(on ? Color.primary.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.blue)
-                Button {
-                    scanner.lastFreedBytes = 0
-                    pixCopied = false
-                    manualSupport = true
-                    showSupport = true
-                } label: {
-                    Label(L10n.supportCta, systemImage: "heart").font(.caption)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.pink)
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
+        }
+    }
+
+    private func headerButton(_ icon: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 11, weight: .medium)).frame(width: 18, height: 14)
+        }
+        .buttonStyle(.bordered).controlSize(.small)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private func tildePath(_ path: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return path == home || path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
+
+    /// Onde a limpeza procura builds, à vista: quem guarda os projetos fora de
+    /// ~/Development precisa ver que dá para acrescentar a pasta (o botão ficava
+    /// no fim do rodapé, embaixo de todos os ajustes).
+    private var projectFoldersCard: some View {
+        let searched = projectFolders.filter { !$0.excluded }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "folder.badge.gearshape")
+                    .font(.system(size: 14)).foregroundStyle(.teal)
+                    .frame(width: 28, height: 28)
+                    .background(Color.teal.opacity(0.15), in: RoundedRectangle(cornerRadius: 7))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.projectFoldersLabel).font(.callout.bold())
+                    Text(L10n.projectFoldersCardText(searched.count))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !searched.isEmpty {
+                Text(searched.map { tildePath($0.url.path) }.joined(separator: "  ·  "))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(2).truncationMode(.middle)
+            }
+            if projectFolderRefused {
+                Text(L10n.projectFolderRefused).font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button { addProjectFolderFromCard() } label: {
+                    Label(L10n.projectFoldersEdit, systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent).tint(.teal)
+                Spacer()
+                Button(L10n.projectFoldersManage) { openSettings("pastas") }
+                    .buttonStyle(.link).font(.caption)
+            }
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.10)))
+    }
+
+    /// A limpeza automática numa linha; a configuração fica nos Ajustes.
+    private var autoCleanStatus: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "bolt.fill").font(.caption)
+                .foregroundStyle(autoCleanEnabled ? Color.teal : Color.secondary)
+            Text(autoCleanStatusText).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            Spacer(minLength: 4)
+            Button(L10n.settingsAdjust) { openSettings("auto") }
+                .buttonStyle(.link).font(.caption)
+        }
+    }
+
+    private var autoCleanStatusText: String {
+        guard autoCleanEnabled else { return L10n.autoCleanStatusOff }
+        let when: String
+        switch autoCleanTrigger {
+        case "startofday": when = L10n.autoCleanStartOfDay
+        case "xcode": when = L10n.autoCleanXcode
+        case "weekly": when = L10n.autoCleanWeekly
+        case "lowdisk": when = L10n.autoCleanLowDisk
+        default: when = L10n.autoCleanEndOfDay
+        }
+        var text = "\(L10n.settingsAutoClean): \(when)"
+        if autoCleanLastCleanTs > 0 {
+            text += " · " + L10n.autoCleanLastShort(
+                date: Date(timeIntervalSince1970: autoCleanLastCleanTs).formatted(date: .abbreviated, time: .shortened),
+                size: fmt(Int64(autoCleanLastBytes)))
+        }
+        return text
+    }
+
+    /// Tudo o que antes enchia o rodapé da limpeza, em seções.
+    private var settingsView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Button { closeSettings() } label: {
+                    Label(L10n.paneCleaner, systemImage: "chevron.left")
+                }
+                .buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                Text(L10n.settingsTitle).font(.headline)
+                Spacer()
+            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        settingsSection(L10n.projectFoldersLabel) {
+                            Text(L10n.projectFoldersSubtitle)
+                                .font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if projectFolders.isEmpty {
+                                Text(L10n.projectFoldersNone).font(.callout).foregroundStyle(.secondary)
+                            } else {
+                                ForEach(projectFolders) { f in projectFolderRow(f) }
+                            }
+                            if projectFolderRefused {
+                                Text(L10n.projectFolderRefused)
+                                    .font(.caption).foregroundStyle(.orange)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Button { addProjectFolder() } label: {
+                                Label(L10n.projectFoldersAdd, systemImage: "plus")
+                            }
+                        }
+                        .id("pastas")
+                        settingsSection(L10n.settingsAutoClean) {
+                            Toggle(L10n.autoCleanToggle, isOn: $autoCleanEnabled).toggleStyle(.checkbox)
+                            if autoCleanEnabled { autoCleanConfig }
+                        }
+                        .id("auto")
+                        settingsSection(L10n.settingsAlerts) {
+                            HStack(spacing: 6) {
+                                Toggle(L10n.notifyBelow, isOn: $notifyEnabled).toggleStyle(.checkbox)
+                                Picker("", selection: $notifyThreshold) {
+                                    Text("5%").tag(0.05)
+                                    Text("10%").tag(0.10)
+                                    Text("15%").tag(0.15)
+                                    Text("20%").tag(0.20)
+                                }
+                                .labelsHidden().frame(width: 66)
+                                .disabled(!notifyEnabled)
+                                Spacer()
+                            }
+                            HStack(spacing: 6) {
+                                Toggle(L10n.worktreeReminderToggle, isOn: $worktreeReminderEnabled)
+                                    .toggleStyle(.checkbox)
+                                Picker("", selection: $worktreeIdleDays) {
+                                    ForEach([1, 3, 7, 14, 30], id: \.self) { Text(L10n.daysShort($0)).tag($0) }
+                                }
+                                .labelsHidden().frame(width: 80)
+                                Spacer()
+                            }
+                            .help(L10n.worktreeIdleHelp)
+                        }
+                        settingsSection(L10n.settingsGeneral) {
+                            HStack {
+                                Text(L10n.languageLabel)
+                                Picker("", selection: $language) {
+                                    Text(L10n.langSystem).tag("system")
+                                    Text("Português").tag("pt")
+                                    Text("English").tag("en")
+                                    Text("Español").tag("es")
+                                    Text("Français").tag("fr")
+                                    Text("Deutsch").tag("de")
+                                    Text("简体中文").tag("zh")
+                                    Text("한국어").tag("ko")
+                                }
+                                .labelsHidden().pickerStyle(.menu).fixedSize()
+                                Spacer()
+                            }
+                            Toggle(L10n.openAtLogin, isOn: $launchAtLogin)
+                                .toggleStyle(.checkbox)
+                                .onChange(of: launchAtLogin) { _, on in setLoginItem(on) }
+                            if updater.isAvailable {
+                                HStack {
+                                    Toggle(L10n.autoUpdateToggle,
+                                           isOn: Binding(get: { updater.autoCheck }, set: { updater.setAuto($0) }))
+                                        .toggleStyle(.checkbox)
+                                    Spacer()
+                                    Button(L10n.checkNow) { updater.check() }
+                                        .buttonStyle(.link)
+                                }
+                            }
+                        }
+                        settingsSection(L10n.settingsAbout) {
+                            Text("\(AppInfo.name) \(AppInfo.version) (\(AppInfo.build))")
+                                .font(.callout).foregroundStyle(.secondary)
+                            HStack(spacing: 16) {
+                                Button {
+                                    Analytics.feedbackOpened(from: "settings")
+                                    showFeedback = true
+                                } label: {
+                                    Label(L10n.feedbackCta, systemImage: "bubble.left").font(.callout)
+                                }
+                                .buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                                Button {
+                                    scanner.lastFreedBytes = 0
+                                    pixCopied = false
+                                    manualSupport = true
+                                    showSupport = true
+                                } label: {
+                                    Label(L10n.supportCta, systemImage: "heart").font(.callout)
+                                }
+                                .buttonStyle(.plain).foregroundStyle(.pink)
+                            }
+                            Button(L10n.quit) { NSApp.terminate(nil) }
+                        }
+                    }
+                    .padding(.trailing, 6)
+                }
+                .onAppear {
+                    if let a = settingsAnchor { proxy.scrollTo(a, anchor: .top) }
+                }
+            }
+            .frame(height: settingsHeight)
+        }
+    }
+
+    /// Alta o bastante para quase tudo caber sem rolar, sem passar do Dock.
+    private var settingsHeight: CGFloat {
+        let screen = NSScreen.main?.visibleFrame.height ?? 800
+        return max(Self.cleanerListMinHeight, min(Self.settingsIdealHeight, screen - 200))
+    }
+    private static let settingsIdealHeight: CGFloat = 640
+
+    private func settingsSection<Content: View>(_ title: String,
+                                                @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) { content() }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
         }
     }
 }

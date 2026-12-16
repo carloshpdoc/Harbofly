@@ -276,9 +276,11 @@ enum Analytics {
         signal("account", parameters: ["action": action], metrics: metrics)
     }
 
-    static func feedbackOpened() {
+    /// `from`: de onde a tela de mensagem foi aberta ("settings" | "after_clean"),
+    /// para saber se a pergunta depois da limpeza traz mais gente.
+    static func feedbackOpened(from: String) {
         guard enabled else { return }
-        signal("feedback_opened")
+        signal("feedback_opened", parameters: ["from": from])
     }
     static func feedbackSent(type: String) {
         guard enabled else { return }

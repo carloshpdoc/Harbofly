@@ -135,8 +135,9 @@ struct MapKnowledge {
 
 /// Cores do mapa: verde, amarelo e azul são os tiers da limpeza; cinza é arquivo
 /// do usuário, que o app não mexe. Pasta com itens conhecidos dentro puxa para a
-/// cor deles na proporção do espaço, então dá para ver do centro onde está o que
-/// se recupera.
+/// cor do tier que mais pesa nela, na proporção do espaço, então dá para ver do
+/// centro onde está o que se recupera. Só o que mais pesa: misturar os três dava
+/// um verde-acinzentado que não está na legenda (visto na tela em 2026-12-16).
 enum MapPalette {
     typealias RGB = (r: Double, g: Double, b: Double)
     static let neutral: RGB = (0.56, 0.58, 0.63)
@@ -159,15 +160,13 @@ enum MapPalette {
         // Vizinhas alternam um pouco o tom do cinza.
         let shade = s.index % 2 == 0 ? 0.0 : 0.06
         var mix: RGB = (neutral.r + shade, neutral.g + shade, neutral.b + shade)
-        guard node.bytes > 0 else { return color(mix, opacity: fade) }
-        var left = 1.0
-        for (tier, bytes) in known.inside(node.path) {
-            let f = min(left, Double(bytes) / Double(node.bytes))
-            guard f > 0 else { continue }
-            let t = rgb(tier)
-            mix = (mix.r + (t.r - neutral.r) * f, mix.g + (t.g - neutral.g) * f, mix.b + (t.b - neutral.b) * f)
-            left -= f
+        guard node.bytes > 0,
+              let top = known.inside(node.path).max(by: { $0.value < $1.value }) else {
+            return color(mix, opacity: fade)
         }
+        let f = min(1, Double(top.value) / Double(node.bytes))
+        let t = rgb(top.key)
+        mix = (mix.r + (t.r - mix.r) * f, mix.g + (t.g - mix.g) * f, mix.b + (t.b - mix.b) * f)
         return color(mix, opacity: fade)
     }
 }
@@ -377,7 +376,8 @@ struct DiskMapView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                Text(knowledgeLine(node)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                knowledgeText(node).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Text(tilde(node.path)).font(.caption2).foregroundStyle(.tertiary)
                         .lineLimit(1).truncationMode(.middle)
@@ -513,7 +513,11 @@ struct DiskMapView: View {
     // MARK: textos
 
     private func displayName(_ n: MapNode) -> String {
-        n.kind == .systemTemp ? L10n.mapSystemTemp : n.name
+        switch n.kind {
+        case .systemTemp: return L10n.mapSystemTemp
+        case .sharedTemp: return L10n.mapSharedTemp
+        default: return n.name
+        }
     }
 
     private func tilde(_ path: String) -> String {
@@ -526,7 +530,10 @@ struct DiskMapView: View {
         return p < 1 ? "<1%" : "\(Int(p.rounded()))%"
     }
 
-    private func knowledgeLine(_ n: MapNode) -> String {
+    /// O que a limpeza sabe do item: o tier dele, ou quanto de cada tier há
+    /// dentro da pasta e quanto sobra de arquivo do usuário. ("A limpeza conhece
+    /// X aqui dentro" não dizia o que dava para limpar.)
+    private func knowledgeText(_ n: MapNode) -> Text {
         if let owner = known.owner(of: n.path) {
             let tier: String
             switch owner.tier {
@@ -534,12 +541,24 @@ struct DiskMapView: View {
             case .caution: tier = L10n.tierCaution
             case .info: tier = L10n.tierInfo
             }
-            return "\(tier) · \(owner.target.displayLabel)"
+            return Text("\(tier) · \(owner.target.displayLabel)")
         }
-        let inside = known.inside(n.path).values.reduce(Int64(0), +)
-        if inside > 0 { return L10n.mapKnownInside(fmt(inside)) }
-        if case .skipped = n.status { return skipReason(n) }
-        return L10n.mapYoursDetail
+        let inside = known.inside(n.path)
+        if !inside.isEmpty {
+            var text = Text("")
+            var known: Int64 = 0
+            for (tier, short) in [(Tier.safe, L10n.mapShortSafe), (.caution, L10n.mapShortCaution),
+                                  (.info, L10n.mapShortInfo)] {
+                guard let b = inside[tier], b > 0 else { continue }
+                known += b
+                text = text + Text("● ").foregroundColor(MapPalette.color(MapPalette.rgb(tier)))
+                    + Text("\(fmt(b)) \(short)   ")
+            }
+            let rest = n.bytes - known
+            return rest > 0 ? text + Text(L10n.mapRestYours(fmt(rest))) : text
+        }
+        if case .skipped = n.status { return Text(skipReason(n)) }
+        return Text(L10n.mapYoursDetail)
     }
 
     private func skipReason(_ n: MapNode) -> String {

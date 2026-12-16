@@ -24,7 +24,7 @@ enum MapSkip: String, Sendable {
 /// desenhar fatias que nem aparecem.
 struct MapNode: Identifiable, Sendable {
     enum Status: Sendable, Equatable { case measured, pending, skipped(MapSkip) }
-    enum Kind: Sendable { case folder, file, systemTemp }
+    enum Kind: Sendable { case folder, file, systemTemp, sharedTemp }
 
     var id: String { path }
     let name: String
@@ -309,8 +309,10 @@ struct DiskMapPlan: Sendable {
 
     /// `fullDiskAccess`: com o acesso, Containers e Group Containers são medidos.
     /// `systemTemp`: pasta de temporários do usuário (/var/folders/…/T), fora da
-    /// home; um usuário tinha 45 GB de cache do Cursor ali.
-    static func make(home: String, fullDiskAccess: Bool, systemTemp: String?) -> DiskMapPlan {
+    /// home; um usuário tinha 45 GB de cache do Cursor ali. `sharedTemp`: /tmp,
+    /// onde a limpeza achou 8,2 GB nesta máquina (2026-12-16) que o mapa não via.
+    static func make(home: String, fullDiskAccess: Bool, systemTemp: String?,
+                     sharedTemp: String? = nil) -> DiskMapPlan {
         var plan = DiskMapPlan(home: home)
         plan.homeFiles = MapNode(name: (home as NSString).lastPathComponent, path: home, kind: .folder)
         let library = (home as NSString).appendingPathComponent("Library")
@@ -342,9 +344,10 @@ struct DiskMapPlan: Sendable {
             }
             plan.jobs.append(Job(path: path, name: name, kind: .folder, inLibrary: false))
         }
-        if let systemTemp, FileManager.default.fileExists(atPath: systemTemp) {
-            plan.jobs.append(Job(path: systemTemp, name: (systemTemp as NSString).lastPathComponent,
-                                 kind: .systemTemp, inLibrary: false))
+        for (path, kind) in [(systemTemp, MapNode.Kind.systemTemp), (sharedTemp, .sharedTemp)] {
+            guard let path, FileManager.default.fileExists(atPath: path) else { continue }
+            plan.jobs.append(Job(path: path, name: (path as NSString).lastPathComponent,
+                                 kind: kind, inLibrary: false))
         }
         return plan
     }
@@ -510,6 +513,8 @@ final class DiskMapper: ObservableObject {
     nonisolated static var systemTemp: String {
         URL(fileURLWithPath: NSTemporaryDirectory()).resolvingSymlinksInPath().path
     }
+    /// /tmp, compartilhado entre usuários (o que é de outro fica ilegível e conta).
+    nonisolated static let sharedTemp = "/private/tmp"
 
     func measure() {
         guard !measuring else { return }
@@ -525,13 +530,14 @@ final class DiskMapper: ObservableObject {
         let home = NSHomeDirectory()
         let fda = Self.fullDiskAccess
         let temp = Self.systemTemp
+        let shared = Self.sharedTemp
         ticker?.invalidate()
         ticker = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.entries = progress.entries }
         }
         // O dono é único (`shared`) e vive o app inteiro: capturar forte é seguro.
         DispatchQueue.global(qos: .userInitiated).async {
-            let plan = DiskMapPlan.make(home: home, fullDiskAccess: fda, systemTemp: temp)
+            let plan = DiskMapPlan.make(home: home, fullDiskAccess: fda, systemTemp: temp, sharedTemp: shared)
             // Fila principal (FIFO): o começo, cada parte e o fim chegam em ordem.
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self.begin(plan, gen: gen) }

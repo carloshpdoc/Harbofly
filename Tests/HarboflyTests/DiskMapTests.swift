@@ -132,6 +132,14 @@ final class DiskMapTests: XCTestCase {
         XCTAssertEqual(skipped["Containers"], .skipped(.otherApps))
         XCTAssertEqual(skipped["Group Containers"], .skipped(.otherApps))
 
+        // /tmp entra como parte própria: a limpeza achou 8,2 GB ali que o mapa não via.
+        let tmp = root.appendingPathComponent("shared-tmp")
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let withTmp = DiskMapPlan.make(home: root.appendingPathComponent("Projects").path,
+                                       fullDiskAccess: false, systemTemp: nil, sharedTemp: tmp.path)
+        XCTAssertEqual(withTmp.jobs.last?.kind, .sharedTemp)
+        XCTAssertEqual(withTmp.jobs.last?.path, tmp.path)
+
         let withAccess = DiskMapPlan.make(home: root.path, fullDiskAccess: true, systemTemp: nil)
         XCTAssertTrue(withAccess.jobs.contains { $0.name == "Containers" })
         XCTAssertFalse(withAccess.skipped.contains { $0.node.name == "Containers" })
@@ -291,5 +299,20 @@ final class DiskMapTests: XCTestCase {
         XCTAssertEqual(safe, MapPalette.color(MapPalette.rgb(.safe)))
         let user = MapPalette.color(for: segs[1], node: root.find("/h/b"), known: known)
         XCTAssertNotEqual(user, safe)
+    }
+
+    /// Pasta com itens de vários tiers puxa só para o que mais pesa: a mistura dos
+    /// três dava um verde-acinzentado fora da legenda.
+    func testFolderLeansToTheTierThatWeighsMost() {
+        let known = MapKnowledge([
+            CleanTarget(url: URL(fileURLWithPath: "/h/a/x"), detailKey: \.tempCursor, tier: .safe, bytes: 10),
+            CleanTarget(url: URL(fileURLWithPath: "/h/a/y"), detailKey: \.tempCursor, tier: .info, bytes: 50),
+        ], home: "/h")
+        let root = sample()
+        let seg = Sunburst.segments(root)[0]
+        let full = MapNode(name: "a", path: "/h/a", kind: .folder, bytes: 50)
+        // 50 de 50 em informativo: a fatia fica na cor do informativo, nada de verde.
+        XCTAssertEqual(MapPalette.color(for: seg, node: full, known: known),
+                       MapPalette.color(MapPalette.rgb(.info)))
     }
 }

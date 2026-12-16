@@ -342,7 +342,6 @@ struct L {
 
     // MARK: header
     var openInWindow: String { s("Abrir em janela", "Open in a window", es: "Abrir en ventana", fr: "Ouvrir dans une fenêtre", de: "In Fenster öffnen", zh: "在窗口中打开", ko: "창으로 열기") }
-    func freeOfTotal(free: String, total: String) -> String { s("\(free) livre de \(total)", "\(free) free of \(total)", es: "\(free) libres de \(total)", fr: "\(free) libres sur \(total)", de: "\(free) von \(total) frei", zh: "可用 \(free) / 共 \(total)", ko: "\(total) 중 \(free) 사용 가능") }
     func quickCleanTitle(_ size: String) -> String { s("\(size) podem ser liberados com segurança", "\(size) can be freed safely", es: "Se pueden liberar \(size) de forma segura", fr: "\(size) peuvent être libérés sans risque", de: "\(size) können sicher freigegeben werden", zh: "可以安全释放 \(size)", ko: "\(size)를 안전하게 확보할 수 있음") }
     var quickCleanSub: String { s("Caches e builds que se recriam sozinhos quando forem necessários.", "Caches and builds that recreate themselves when needed.", es: "Cachés y builds que se recrean solos cuando hacen falta.", fr: "Caches et builds qui se recréent d'eux-mêmes au besoin.", de: "Caches und Builds, die bei Bedarf von selbst neu entstehen.", zh: "需要时会自动重新生成的缓存和构建产物。", ko: "필요할 때 스스로 다시 생성되는 캐시와 빌드.") }
     func quickCleanButton(_ size: String) -> String { s("Liberar \(size)", "Free \(size)", es: "Liberar \(size)", fr: "Libérer \(size)", de: "\(size) freigeben", zh: "释放 \(size)", ko: "\(size) 확보") }
@@ -458,7 +457,9 @@ struct L {
     var langSystem: String { s("Sistema", "System", es: "Sistema", fr: "Système", de: "System", zh: "跟随系统", ko: "시스템") }
 
     // MARK: feedback
-    var feedbackCta: String { s("Fala com o dev", "Talk to the dev", es: "Habla con el dev", fr: "Parle au dev", de: "Schreib dem Dev", zh: "找开发者聊聊", ko: "개발자에게 말하기") }
+    // Pergunta em vez de "Fala com o dev": quase ninguém abria a tela de
+    // mensagem (1 pessoa em 28 dias). Uma pergunta curta convida a responder.
+    var feedbackCta: String { s("Achou o que esperava?", "Did you find what you expected?", es: "¿Encontraste lo que esperabas?", fr: "Vous avez trouvé ce que vous attendiez ?", de: "Hast du gefunden, was du erwartet hast?", zh: "找到你想要的了吗？", ko: "기대한 걸 찾았나요?") }
     var feedbackTitle: String { s("Fala com o dev", "Talk to the dev", es: "Habla con el dev", fr: "Parle au dev", de: "Schreib dem Dev", zh: "找开发者聊聊", ko: "개발자에게 말하기") }
     var feedbackSubtitle: String { s("Bug, ideia ou sugestão — vai direto pro criador do app.", "Bug, idea or suggestion — goes straight to the app's creator.", es: "Bug, idea o sugerencia — va directo al creador de la app.", fr: "Bug, idée ou suggestion — envoyé directement au créateur de l'app.", de: "Bug, Idee oder Vorschlag — geht direkt an den Entwickler der App.", zh: "Bug、想法或建议——直接发送给应用的开发者。", ko: "버그, 아이디어, 제안 — 앱 제작자에게 바로 전달됩니다.") }
     var feedbackTypeBug: String { s("Bug", "Bug", es: "Fallo", fr: "Bug", de: "Fehler", zh: "问题", ko: "버그") }
@@ -583,6 +584,24 @@ struct L {
     // MARK: em execução (sobras de dev)
     var paneProcesses: String { s("Em execução", "Running", es: "En ejecución", fr: "En cours", de: "Laufend", zh: "运行中", ko: "실행 중") }
     // Aba Mapa (1.19): gráfico de pizza do espaço da home.
+    // Repaginação da 1.19: tela de Ajustes, cabeçalho e cartão de pastas de projeto.
+    var settingsTitle: String { s("Ajustes", "Settings", es: "Ajustes", fr: "Réglages", de: "Einstellungen", zh: "设置", ko: "설정") }
+    var settingsAutoClean: String { s("Limpeza automática", "Auto-clean", es: "Limpieza automática", fr: "Nettoyage automatique", de: "Automatisches Aufräumen", zh: "自动清理", ko: "자동 정리") }
+    var settingsAlerts: String { s("Avisos", "Alerts", es: "Avisos", fr: "Alertes", de: "Hinweise", zh: "提醒", ko: "알림") }
+    var settingsGeneral: String { s("Geral", "General", es: "General", fr: "Général", de: "Allgemein", zh: "通用", ko: "일반") }
+    var settingsAbout: String { s("Sobre", "About", es: "Acerca de", fr: "À propos", de: "Über", zh: "关于", ko: "정보") }
+    var settingsAdjust: String { s("Ajustar", "Adjust", es: "Ajustar", fr: "Régler", de: "Anpassen", zh: "调整", ko: "조정") }
+    var projectFoldersManage: String { s("Gerenciar", "Manage", es: "Gestionar", fr: "Gérer", de: "Verwalten", zh: "管理", ko: "관리") }
+    func freeOfShort(_ total: String) -> String { s("livres de \(total)", "free of \(total)", es: "libres de \(total)", fr: "libres sur \(total)", de: "frei von \(total)", zh: "可用，共 \(total)", ko: "사용 가능 · 전체 \(total)") }
+    var canRecover: String { s("dá pra recuperar", "you can recover", es: "puedes recuperar", fr: "récupérables", de: "zurückholbar", zh: "可回收", ko: "회수 가능") }
+    func projectFoldersCardText(_ n: Int) -> String {
+        if n == 0 {
+            return s("O Harbofly ainda não achou uma pasta de projetos. Onde ficam os seus? Adicione a pasta.", "Harbofly hasn't found a project folder yet. Where do you keep yours? Add the folder.", es: "Harbofly aún no encontró una carpeta de proyectos. ¿Dónde están los tuyos? Agrega la carpeta.", fr: "Harbofly n'a pas encore trouvé de dossier de projets. Où sont les vôtres ? Ajoutez le dossier.", de: "Harbofly hat noch keinen Projektordner gefunden. Wo liegen deine? Ordner hinzufügen.", zh: "Harbofly 还没找到项目文件夹。你的项目在哪里？添加那个文件夹。", ko: "Harbofly가 아직 프로젝트 폴더를 찾지 못했습니다. 프로젝트는 어디에 있나요? 폴더를 추가하세요.")
+        }
+        return s("O Harbofly procura builds (node_modules, target, .build…) em \(n == 1 ? "1 pasta" : "\(n) pastas"). Seus projetos estão em outro lugar? Adicione a pasta.", "Harbofly looks for builds (node_modules, target, .build…) in \(n == 1 ? "1 folder" : "\(n) folders"). Projects somewhere else? Add the folder.", es: "Harbofly busca builds (node_modules, target, .build…) en \(n == 1 ? "1 carpeta" : "\(n) carpetas"). ¿Tus proyectos están en otro lugar? Agrega la carpeta.", fr: "Harbofly cherche les builds (node_modules, target, .build…) dans \(n == 1 ? "1 dossier" : "\(n) dossiers"). Vos projets sont ailleurs ? Ajoutez le dossier.", de: "Harbofly sucht Builds (node_modules, target, .build…) in \(n == 1 ? "1 Ordner" : "\(n) Ordnern"). Projekte woanders? Ordner hinzufügen.", zh: "Harbofly 会在 \(n) 个文件夹中查找构建产物（node_modules、target、.build…）。项目在别处？添加那个文件夹。", ko: "Harbofly는 \(n)개 폴더에서 빌드(node_modules, target, .build…)를 찾습니다. 프로젝트가 다른 곳에 있나요? 폴더를 추가하세요.")
+    }
+    var autoCleanStatusOff: String { s("Limpeza automática desligada", "Auto-clean is off", es: "Limpieza automática desactivada", fr: "Nettoyage automatique désactivé", de: "Automatisches Aufräumen ist aus", zh: "自动清理已关闭", ko: "자동 정리 꺼짐") }
+    func autoCleanLastShort(date: String, size: String) -> String { s("última \(date), \(size)", "last \(date), \(size)", es: "última \(date), \(size)", fr: "dernier \(date), \(size)", de: "zuletzt \(date), \(size)", zh: "上次 \(date)，\(size)", ko: "마지막 \(date), \(size)") }
     var paneMap: String { s("Mapa", "Map", es: "Mapa", fr: "Carte", de: "Karte", zh: "地图", ko: "지도") }
     func mapMeasuring(items: String, size: String) -> String { s("Medindo… \(items) itens, \(size) até agora", "Measuring… \(items) items, \(size) so far", es: "Midiendo… \(items) elementos, \(size) hasta ahora", fr: "Mesure… \(items) éléments, \(size) pour l'instant", de: "Wird gemessen… \(items) Objekte, bisher \(size)", zh: "正在测量… \(items) 项，目前 \(size)", ko: "측정 중… 항목 \(items)개, 지금까지 \(size)") }
     func mapMeasuredAgo(_ ago: String) -> String { s("Medido \(ago)", "Measured \(ago)", es: "Medido \(ago)", fr: "Mesuré \(ago)", de: "Gemessen \(ago)", zh: "测量于\(ago)", ko: "\(ago) 측정됨") }
@@ -598,7 +617,11 @@ struct L {
     var mapLegendInfo: String { s("Só informativo", "Info only", es: "Solo informativo", fr: "Info seulement", de: "Nur Info", zh: "仅供参考", ko: "참고용") }
     var mapLegendYours: String { s("Seus arquivos", "Your files", es: "Tus archivos", fr: "Vos fichiers", de: "Deine Dateien", zh: "你的文件", ko: "내 파일") }
     var mapYoursDetail: String { s("Seus arquivos: o Harbofly não mexe aqui", "Your files: Harbofly doesn't touch this", es: "Tus archivos: Harbofly no toca esto", fr: "Vos fichiers : Harbofly n'y touche pas", de: "Deine Dateien: Harbofly fasst das nicht an", zh: "你的文件：Harbofly 不会动这里", ko: "내 파일: Harbofly가 건드리지 않습니다") }
-    func mapKnownInside(_ size: String) -> String { s("A limpeza conhece \(size) aqui dentro", "Cleanup knows \(size) in here", es: "Limpieza conoce \(size) aquí dentro", fr: "Le nettoyage connaît \(size) ici", de: "Aufräumen kennt hier \(size)", zh: "清理功能认识这里的 \(size)", ko: "정리 기능이 여기서 \(size)를 알고 있음") }
+    var mapShortSafe: String { s("seguro", "safe", es: "seguro", fr: "sûr", de: "sicher", zh: "安全", ko: "안전") }
+    var mapShortCaution: String { s("cuidado", "caution", es: "cuidado", fr: "attention", de: "Vorsicht", zh: "谨慎", ko: "주의") }
+    var mapShortInfo: String { s("informativo", "info", es: "informativo", fr: "info", de: "Info", zh: "参考", ko: "참고") }
+    func mapRestYours(_ size: String) -> String { s("\(size) são seus arquivos", "\(size) are your own files", es: "\(size) son tus archivos", fr: "\(size) sont vos fichiers", de: "\(size) sind deine Dateien", zh: "\(size) 是你自己的文件", ko: "\(size)는 내 파일") }
+    var mapSharedTemp: String { s("Temporários compartilhados (/tmp)", "Shared temporary files (/tmp)", es: "Temporales compartidos (/tmp)", fr: "Fichiers temporaires partagés (/tmp)", de: "Gemeinsame temporäre Dateien (/tmp)", zh: "共享临时文件 (/tmp)", ko: "공유 임시 파일 (/tmp)") }
     func mapSmaller(count: Int, size: String) -> String { s("\(count) itens menores · \(size)", "\(count) smaller items · \(size)", es: "\(count) elementos más pequeños · \(size)", fr: "\(count) éléments plus petits · \(size)", de: "\(count) kleinere Objekte · \(size)", zh: "\(count) 个较小的项目 · \(size)", ko: "작은 항목 \(count)개 · \(size)") }
     func mapShareOf(pct: String, name: String) -> String { s("\(pct) de \(name)", "\(pct) of \(name)", es: "\(pct) de \(name)", fr: "\(pct) de \(name)", de: "\(pct) von \(name)", zh: "占 \(name) 的 \(pct)", ko: "\(name)의 \(pct)") }
     var mapSystemTemp: String { s("Temporários do macOS", "macOS temporary files", es: "Temporales de macOS", fr: "Fichiers temporaires de macOS", de: "Temporäre Dateien von macOS", zh: "macOS 临时文件", ko: "macOS 임시 파일") }

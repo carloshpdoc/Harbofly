@@ -570,7 +570,7 @@ enum CLI {
                                                   floor: DiskMapBuilder.defaultFloor, progress: progress)
         } else {
             let plan = DiskMapPlan.make(home: home, fullDiskAccess: DiskMapper.fullDiskAccess,
-                                        systemTemp: DiskMapper.systemTemp)
+                                        systemTemp: DiskMapper.systemTemp, sharedTemp: DiskMapper.sharedTemp)
             let lock = NSLock()
             nonisolated(unsafe) var done: [Int: MapNode] = [:]
             nonisolated(unsafe) var jobs = MapTally()
@@ -694,7 +694,7 @@ enum CLI {
                                            (found on their own, or added/removed in the app)
           harbofly map [path] [--json]     what takes space, folder by folder (allocated
                         [--depth N]        bytes, like the app's Map tab). No path = your
-                                           home plus your macOS temp folder. Read-only.
+                                           home plus your temp folders. Read-only.
           harbofly version                 print version
 
         Anonymous usage stats: one event per command (name and exit status only).

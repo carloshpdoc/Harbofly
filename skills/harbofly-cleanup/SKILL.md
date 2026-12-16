@@ -119,7 +119,7 @@ harbofly compare <vol> [other…]         what on <vol> already exists elsewhere
                  [--json]
 harbofly roots [--json]                 project folders searched for build artifacts
 harbofly map [path] [--json]            what takes space, folder by folder (allocated
-             [--depth N]                bytes; no path = home + macOS temp folder).
+             [--depth N]                bytes; no path = home + temp folders, incl. /tmp).
                                         Read-only. Exit 2 = count did not close.
 harbofly version
 ```
