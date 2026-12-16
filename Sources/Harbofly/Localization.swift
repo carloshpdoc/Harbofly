@@ -610,10 +610,13 @@ struct L {
         }
     }
     func procForceTitle(_ t: String) -> String { s("\(t) não saiu. Forçar?", "\(t) didn't quit. Force it?", es: "\(t) no salió. ¿Forzar?", fr: "\(t) ne s'est pas arrêté. Forcer ?", de: "\(t) hat sich nicht beendet. Erzwingen?", zh: "\(t) 未退出。强制退出？", ko: "\(t)이(가) 종료되지 않았어요. 강제 종료할까요?") }
-    func procTreeMemory(own: String, children n: Int) -> String {
+    func procOwnMemory(_ own: String) -> String {
+        s("\(own) próprios", "\(own) itself", es: "\(own) propios", fr: "\(own) pour lui", de: "\(own) selbst", zh: "自身 \(own)", ko: "자체 \(own)")
+    }
+    func procChildren(_ n: Int, size: String) -> String {
         n == 1
-            ? s("\(own) próprios + 1 processo filho", "\(own) itself + 1 child process", es: "\(own) propios + 1 proceso hijo", fr: "\(own) pour lui + 1 processus enfant", de: "\(own) selbst + 1 Kindprozess", zh: "自身 \(own) + 1 个子进程", ko: "자체 \(own) + 하위 프로세스 1개")
-            : s("\(own) próprios + \(n) processos filhos", "\(own) itself + \(n) child processes", es: "\(own) propios + \(n) procesos hijos", fr: "\(own) pour lui + \(n) processus enfants", de: "\(own) selbst + \(n) Kindprozesse", zh: "自身 \(own) + \(n) 个子进程", ko: "자체 \(own) + 하위 프로세스 \(n)개")
+            ? s("1 processo filho · \(size)", "1 child process · \(size)", es: "1 proceso hijo · \(size)", fr: "1 processus enfant · \(size)", de: "1 Kindprozess · \(size)", zh: "1 个子进程 · \(size)", ko: "하위 프로세스 1개 · \(size)")
+            : s("\(n) processos filhos · \(size)", "\(n) child processes · \(size)", es: "\(n) procesos hijos · \(size)", fr: "\(n) processus enfants · \(size)", de: "\(n) Kindprozesse · \(size)", zh: "\(n) 个子进程 · \(size)", ko: "하위 프로세스 \(n)개 · \(size)")
     }
     var procMemoryHelp: String { s("Memória como no Monitor de Atividade, somando o processo e os filhos dele (servidores MCP, ferramentas). Inclui a parte comprimida. É o que volta ao encerrar.", "Memory as in Activity Monitor, adding up the process and its children (MCP servers, tools). Includes the compressed part. It's what you get back by stopping it.", es: "Memoria como en el Monitor de Actividad, sumando el proceso y sus hijos (servidores MCP, herramientas). Incluye la parte comprimida. Es lo que se recupera al detenerlo.", fr: "Mémoire comme dans le Moniteur d'activité, en additionnant le processus et ses enfants (serveurs MCP, outils). Inclut la partie compressée. C'est ce que vous récupérez en l'arrêtant.", de: "Speicher wie in der Aktivitätsanzeige, Prozess und Kindprozesse (MCP-Server, Tools) zusammen. Inklusive des komprimierten Teils. So viel wird beim Beenden frei.", zh: "与活动监视器相同的内存，合计进程及其子进程（MCP 服务器、工具），包括已压缩的部分。结束后即可收回。", ko: "활성 상태 보기와 같은 메모리로, 프로세스와 하위 프로세스(MCP 서버, 도구)를 합친 값입니다. 압축된 부분도 포함합니다. 종료하면 이만큼 돌려받습니다.") }
     var procFailed: String { s("Não consegui encerrar. Tente de novo ou use o Monitor de Atividade.", "Couldn't stop it. Try again or use Activity Monitor.", es: "No pude detenerlo. Inténtalo de nuevo o usa el Monitor de Actividad.", fr: "Impossible de l'arrêter. Réessayez ou utilisez le Moniteur d'activité.", de: "Konnte nicht beendet werden. Versuch es erneut oder nutze die Aktivitätsanzeige.", zh: "无法停止。请重试或使用“活动监视器”。", ko: "중지하지 못했어요. 다시 시도하거나 활성 상태 보기를 사용하세요.") }

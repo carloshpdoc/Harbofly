@@ -59,6 +59,14 @@ enum DevProcesses {
         static func < (a: Tier, b: Tier) -> Bool { a.rawValue < b.rawValue }
     }
 
+    /// Processos da árvore com o mesmo nome curto (o próprio processo fora).
+    struct Member: Equatable, Identifiable {
+        let title: String
+        let count: Int
+        let footprint: Int64
+        var id: String { title }
+    }
+
     struct Item: Equatable, Identifiable {
         let kind: Kind
         let tier: Tier
@@ -81,6 +89,9 @@ enum DevProcesses {
         /// claude; medido em 2026-12-16: 203 MB dele + 29 filhos (servidores MCP).
         var ownFootprint: Int64 = 0
         var processCount = 1
+        /// Os descendentes agrupados por nome, do que mais usa memória ao que
+        /// menos, para a linha expandir e dizer o que são os "29 filhos".
+        var members: [Member] = []
         var id: String { simulatorUDID ?? "\(pid)-\(Int64(startTs))" }
     }
 
@@ -149,6 +160,16 @@ enum DevProcesses {
             }
             return out
         }
+        func members(_ p: Proc) -> [Member] {
+            var groups: [String: (count: Int, footprint: Int64)] = [:]
+            for d in descendants(p) {
+                let t = shortTitle(d).trimmingCharacters(in: .whitespaces)
+                groups[t, default: (0, 0)].count += 1
+                groups[t, default: (0, 0)].footprint += max(0, d.footprint)
+            }
+            return groups.map { Member(title: $0.key, count: $0.value.count, footprint: $0.value.footprint) }
+                .sorted { ($0.footprint, $1.title) > ($1.footprint, $0.title) }
+        }
         func childTitles(_ p: Proc) -> [String] {
             descendants(p).filter { !isAgentHelper($0) }.map(shortTitle).reduce(into: [String]()) {
                 if !$0.contains($1) && $0.count < 6 { $0.append($1) }
@@ -166,23 +187,23 @@ enum DevProcesses {
                 out.append(Item(kind: .buildDaemon, tier: .caution, pid: p.pid, startTs: p.startTs,
                                 title: daemon, project: nil, ports: p.ports, footprint: tree.footprint,
                                 ageSeconds: age, simulatorUDID: nil, children: childTitles(p),
-                                ownFootprint: own, processCount: tree.count))
+                                ownFootprint: own, processCount: tree.count, members: members(p)))
             } else if let kind = orphanKind(p, alive: alive) {
-                let members = [p] + descendants(p)
-                let ports = Array(Set(members.flatMap(\.ports))).sorted()
+                let treeProcs = [p] + descendants(p)
+                let ports = Array(Set(treeProcs.flatMap(\.ports))).sorted()
                 // Porta aberta = alguém pode estar usando no navegador; nohup = foi de propósito.
-                let tier: Tier = ports.isEmpty && !members.contains(where: \.hupIgnored) ? .safe : .caution
+                let tier: Tier = ports.isEmpty && !treeProcs.contains(where: \.hupIgnored) ? .safe : .caution
                 out.append(Item(kind: kind, tier: tier, pid: p.pid, startTs: p.startTs,
                                 title: shortTitle(p), project: projectName(p.cwd), ports: ports,
                                 footprint: tree.footprint, ageSeconds: age, simulatorUDID: nil,
-                                children: childTitles(p), ownFootprint: own, processCount: tree.count))
+                                children: childTitles(p), ownFootprint: own, processCount: tree.count, members: members(p)))
             } else if let agent = agentName(p), p.ppid != 1 || p.hasTTY, age >= agentSessionMinAge,
                       !isAgentChild(p, procs: procs) {
                 let version = versionFromPath(p.path).map { " \($0)" } ?? ""
                 out.append(Item(kind: .agentSession, tier: .caution, pid: p.pid, startTs: p.startTs,
                                 title: agent + version, project: projectName(p.cwd), ports: [],
                                 footprint: tree.footprint, ageSeconds: age, simulatorUDID: nil,
-                                children: childTitles(p), ownFootprint: own, processCount: tree.count))
+                                children: childTitles(p), ownFootprint: own, processCount: tree.count, members: members(p)))
             }
         }
         for s in simulators {

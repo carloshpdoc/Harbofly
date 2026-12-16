@@ -108,6 +108,8 @@ final class DevProcessesTests: XCTestCase {
         XCTAssertEqual(r.first?.footprint, 350, "soma a árvore")
         XCTAssertEqual(r.first?.ownFootprint, 300, "a parte do próprio processo, pra linha dizer")
         XCTAssertEqual(r.first?.processCount, 2)
+        XCTAssertEqual(r.first?.members, [DevProcesses.Member(title: "mcp-x", count: 1, footprint: 50)],
+                       "a linha expande e diz o que são os filhos")
     }
 
     func testBuildDaemonNeedsMinimumAge() {

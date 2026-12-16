@@ -12,6 +12,8 @@ struct DevProcessesView: View {
     @State private var confirm: (item: DevProcesses.Item, force: Bool)?
     /// Confirmação do "encerrar todos os órfãos".
     @State private var confirmAll = false
+    /// Itens com a lista de processos filhos aberta.
+    @State private var expanded = Set<String>()
 
     private var safe: [DevProcesses.Item] { manager.items.filter { $0.tier == .safe } }
     private var caution: [DevProcesses.Item] { manager.items.filter { $0.tier == .caution } }
@@ -87,6 +89,7 @@ struct DevProcessesView: View {
                     }
                 }
                 Text(detail(item)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                if item.processCount > 1 { childrenToggle(item) }
                 if manager.failed.contains(item.id) {
                     Text(L10n.procFailed).font(.caption).foregroundStyle(.red)
                 }
@@ -110,6 +113,36 @@ struct DevProcessesView: View {
         .background(Color.gray.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
     }
 
+    /// "▸ 29 processos filhos · 2,3 GB": abre a lista dos filhos agrupados por
+    /// nome (quase sempre servidores MCP que a sessão abriu).
+    private func childrenToggle(_ item: DevProcesses.Item) -> some View {
+        let open = expanded.contains(item.id)
+        return VStack(alignment: .leading, spacing: 3) {
+            Button {
+                if open { expanded.remove(item.id) } else { expanded.insert(item.id) }
+            } label: {
+                Label(L10n.procChildren(item.processCount - 1, size: fmt(max(0, item.footprint - item.ownFootprint))),
+                      systemImage: open ? "chevron.down" : "chevron.right")
+                    .font(.caption)
+            }
+            .buttonStyle(.plain).foregroundStyle(.blue)
+            if open {
+                ForEach(item.members) { m in
+                    HStack(spacing: 6) {
+                        Text("\(m.count)×").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            .frame(width: 22, alignment: .trailing)
+                        Text(m.title).font(.caption2).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 6)
+                        if m.footprint > 0 {
+                            Text(fmt(m.footprint)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.leading, 4)
+            }
+        }
+    }
+
     private func icon(_ k: DevProcesses.Kind) -> String {
         switch k {
         case .orphanServer: return "network"
@@ -124,7 +157,7 @@ struct DevProcessesView: View {
         var parts: [String] = [L10n.procKind(i.kind)]
         if !i.ports.isEmpty { parts.append(i.ports.map { ":\($0)" }.joined(separator: " ")) }
         if i.ageSeconds >= 3_600 { parts.append(L10n.procAge(ageText(i.ageSeconds))) }
-        if i.processCount > 1 { parts.append(L10n.procTreeMemory(own: fmt(i.ownFootprint), children: i.processCount - 1)) }
+        if i.processCount > 1 { parts.append(L10n.procOwnMemory(fmt(i.ownFootprint))) }
         return parts.joined(separator: " · ")
     }
 

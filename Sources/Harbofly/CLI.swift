@@ -559,7 +559,10 @@ enum CLI {
                 var r: [String: Any] = ["kind": i.kind.rawValue, "tier": i.tier == .safe ? "safe" : "caution",
                                         "pid": i.pid, "title": i.title, "ports": i.ports,
                                         "footprint": i.footprint, "ownFootprint": i.ownFootprint,
-                                        "processCount": i.processCount, "ageSeconds": Int(i.ageSeconds)]
+                                        "processCount": i.processCount, "ageSeconds": Int(i.ageSeconds),
+                                        "members": i.members.map {
+                                            ["title": $0.title, "count": $0.count, "footprint": $0.footprint] as [String: Any]
+                                        }]
                 if let p = i.project { r["project"] = p }
                 if let u = i.simulatorUDID { r["udid"] = u }
                 return r
