@@ -12,6 +12,19 @@ enum CLI {
         "help", "--help", "-h", "version", "--version",
     ]
 
+    /// Chamado por symlink (o `harbofly` do Homebrew aponta para dentro do .app),
+    /// o binário não se reconhece como o app e o UserDefaults.standard lê outro
+    /// domínio: o `clean` ignoraria as pastas tiradas da busca na tela. Medido em
+    /// 2026-12-16 com um symlink para o bundle de teste. Junta o domínio do app à
+    /// leitura.
+    static func attachAppDefaults() {
+        guard Bundle.main.bundleIdentifier == nil,
+              let exe = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return }
+        let app = exe.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        guard app.pathExtension == "app", let id = Bundle(url: app)?.bundleIdentifier else { return }
+        UserDefaults.standard.addSuite(named: id)
+    }
+
     /// Nome do comando sem aliases, pro analytics (nunca argumentos).
     static func canonicalName(_ cmd: String) -> String {
         switch cmd {

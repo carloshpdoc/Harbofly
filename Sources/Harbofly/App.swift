@@ -4941,6 +4941,7 @@ enum Main {
         // do Finder/Xcode etc.) seguem pro app normal.
         let args = Array(CommandLine.arguments.dropFirst())
         if let cmd = args.first, CLI.commands.contains(cmd) {
+            CLI.attachAppDefaults()
             let code = CLI.run(args)
             Analytics.cliRun(command: CLI.canonicalName(cmd), exitCode: code)
             exit(code)
