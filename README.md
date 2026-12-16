@@ -214,6 +214,17 @@ Harbofly/
 
 The app checks a signed (EdDSA) appcast and offers the update. It stays **inert** until the keys are configured, see [`SETUP-SPARKLE.md`](SETUP-SPARKLE.md). Homebrew users update with `brew upgrade`.
 
+## Roadmap and contributing
+
+Planned next: a **Raycast extension and Apple Shortcuts**. The public roadmap lives at
+[harbofly.app/#roadmap](https://harbofly.app/#roadmap).
+
+Want to help? Start from an issue: the ones labeled
+[`help wanted`](https://github.com/carloshpdoc/Harbofly/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
+are open to contributors, and for anything else open an issue first so we agree on the
+approach. Read [CONTRIBUTING.md](CONTRIBUTING.md), and if an AI agent writes code for you,
+[AGENTS.md](AGENTS.md) (where things live, the safety and privacy rules, how to test).
+
 ## License
 
 [GPL-3.0](LICENSE). You can use, study, modify and redistribute Harbofly; any distributed fork must stay open under the same license.

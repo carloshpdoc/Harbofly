@@ -5,6 +5,8 @@ Thanks for wanting to help. Bug reports, ideas and pull requests are welcome.
 ## Before you open a pull request
 
 - **Open an issue first** for anything bigger than a small fix, so we agree on the approach.
+- **Using an AI agent?** Point it at [AGENTS.md](AGENTS.md) first: where things live, the safety
+  and privacy rules, and how to build and test.
 - **Safety comes first.** Anything that deletes files or stops processes must fail closed: when in
   doubt, leave things as they are. New cleanup targets need a tier (safe / caution / info) and a
   short note on why that tier is right.
