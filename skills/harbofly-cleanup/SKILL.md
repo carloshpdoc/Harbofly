@@ -119,7 +119,12 @@ harbofly compare <vol> [other…]         what on <vol> already exists elsewhere
                  [--json]
 harbofly roots [--json]                 project folders searched for build artifacts
 harbofly map [path] [--json]            what takes space, folder by folder (allocated
-             [--depth N]                bytes; no path = home + temp folders, incl. /tmp).
+             [--depth N]                bytes; no path = home + temp folders, incl. /tmp;
+                                        / = the whole disk: data volume folder by folder,
+                                        plus system, swap and other volumes, and a
+                                        "Not readable" slice so the total matches the
+                                        disk). APFS clones count only their own part
+                                        (`cloneFiles`, `cloneSharedBytes` in the tally).
                                         Read-only. Exit 2 = count did not close.
 harbofly version
 ```

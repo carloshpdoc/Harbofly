@@ -398,7 +398,7 @@ struct FileThumb: View {
 }
 
 /// Layout que põe os filhos lado a lado e quebra linha quando falta largura.
-private struct WrapLayout: Layout {
+struct WrapLayout: Layout {
     var spacing: CGFloat = 6
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

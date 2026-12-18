@@ -24,7 +24,11 @@ enum MapSkip: String, Sendable {
 /// desenhar fatias que nem aparecem.
 struct MapNode: Identifiable, Sendable {
     enum Status: Sendable, Equatable { case measured, pending, skipped(MapSkip) }
-    enum Kind: Sendable { case folder, file, systemTemp, sharedTemp }
+    /// `systemVolume`, `swapVolume`, `otherVolumes` e `unmeasured` só existem no
+    /// mapa do disco inteiro: o tamanho vem do volume (`statfs`), não de pasta
+    /// percorrida, e o caminho é um nome (`@system`…), não um lugar no Finder.
+    enum Kind: Sendable { case folder, file, systemTemp, sharedTemp,
+                          systemVolume, swapVolume, otherVolumes, unmeasured }
 
     var id: String { path }
     let name: String
@@ -43,7 +47,19 @@ struct MapNode: Identifiable, Sendable {
     /// Piso usado na medição deste nó (o detalhe abaixo dele está em `otherBytes`).
     var floor: Int64 = DiskMapBuilder.defaultFloor
 
-    var isDirectory: Bool { kind != .file }
+    var isDirectory: Bool {
+        switch kind {
+        case .folder, .systemTemp, .sharedTemp: return true
+        default: return false
+        }
+    }
+    /// Fatia que vem do tamanho de um volume: não abre, não aparece no Finder.
+    var isVolumeSlice: Bool {
+        switch kind {
+        case .systemVolume, .swapVolume, .otherVolumes, .unmeasured: return true
+        default: return false
+        }
+    }
 
     /// Soma um filho medido: entra como nó se passar do piso, senão vai para
     /// "itens menores". Nó de pasta pulada fica sempre, para aparecer na lista.
@@ -61,6 +77,9 @@ struct MapNode: Identifiable, Sendable {
     /// O nó em `path`, procurando a partir deste.
     func find(_ target: String) -> MapNode? {
         if path == target { return self }
+        // Arquivo grande e fatia de volume também são achados: sem isso o detalhe
+        // mostrava a pasta do centro ao passar o mouse num arquivo.
+        if let hit = children.first(where: { $0.path == target }) { return hit }
         guard target.hasPrefix(path.hasSuffix("/") ? path : path + "/") else { return nil }
         for c in children where c.isDirectory {
             if let hit = c.find(target) { return hit }
@@ -114,6 +133,11 @@ struct MapTally: Sendable, Equatable {
     var errors = 0
     /// Subconjunto de `files`: hard link já contado (não soma de novo).
     var hardLinkRepeats = 0
+    /// Subconjunto de `files`: arquivo que divide blocos com clones do APFS.
+    var cloneFiles = 0
+    /// Espaço desses arquivos que não entrou no total porque é dividido com
+    /// outras cópias (cada uma conta só a parte dela).
+    var cloneSharedBytes: Int64 = 0
     /// Medição interrompida (cancelada ou abandonada por travar).
     var interrupted = false
 
@@ -125,6 +149,7 @@ struct MapTally: Sendable, Equatable {
         enumerated += o.enumerated; dirs += o.dirs; files += o.files; symlinks += o.symlinks
         special += o.special; unreadable += o.unreadable; errors += o.errors
         hardLinkRepeats += o.hardLinkRepeats
+        cloneFiles += o.cloneFiles; cloneSharedBytes += o.cloneSharedBytes
         interrupted = interrupted || o.interrupted
     }
 }
@@ -160,6 +185,77 @@ enum DiskMapBuilder {
     static let defaultFloor: Int64 = 1 << 20
     /// De quantos em quantos itens o progresso é publicado.
     private static let tickEvery = 64
+
+    /// Parte do espaço do arquivo que é dele: o que é só dele mais o que divide
+    /// com clones do APFS repartido entre as cópias. Pelos blocos (`st_blocks`)
+    /// cada clone conta o arquivo inteiro: aqui, 39 cópias do Chrome em
+    /// /var/folders davam 63,5 GB, e no máximo 7 GB eram reais (2026-12-17).
+    ///
+    /// O APFS informa quantos arquivos dividem os blocos (`CLONE_REFCNT`, conta o
+    /// próprio). Cópia que foi alterada sai da família e diz 1, mesmo dividindo
+    /// o resto com as outras: por isso nunca divide por menos de 2. Volume que
+    /// não informa fica com os blocos, como antes.
+    ///
+    /// Calcular a parte privada custa: pedir para todo arquivo dobrava o tempo
+    /// do mapa (~/Development: 21,4 s contra 9,9 s). Só pede para quem tem a marca
+    /// do inode de que pode dividir blocos (`EF_MAY_SHARE_BLOCKS`): mesmo
+    /// resultado (7.929 arquivos, 2,28 GB em 518 mil) em 10,8 s.
+    static func fairShare(_ path: UnsafePointer<CChar>, allocated: Int64) -> Int64 {
+        guard allocated > 0, mayShareBlocks(path) else { return allocated }
+        let want = attrgroup_t(ATTR_CMNEXT_PRIVATESIZE) | attrgroup_t(ATTR_CMNEXT_CLONE_REFCNT)
+        var al = attrlist()
+        al.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        al.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS)
+        al.forkattr = want
+        return withUnsafeTemporaryAllocation(byteCount: 64, alignment: 8) { buf -> Int64 in
+            guard let base = buf.baseAddress,
+                  getattrlist(path, &al, base, buf.count, UInt32(FSOPT_ATTR_CMN_EXTENDED | FSOPT_NOFOLLOW)) == 0
+            else { return allocated }
+            let raw = UnsafeRawBufferPointer(buf)
+            // Tamanho (4) + atributos devolvidos (20) + PRIVATESIZE (8) + CLONE_REFCNT (4).
+            let returned = raw.loadUnaligned(fromByteOffset: 4, as: attribute_set_t.self)
+            guard returned.forkattr & want == want else { return allocated }
+            let off = 4 + MemoryLayout<attribute_set_t>.size
+            return share(allocated: allocated,
+                         private: Int64(raw.loadUnaligned(fromByteOffset: off, as: off_t.self)),
+                         refcount: raw.loadUnaligned(fromByteOffset: off + 8, as: UInt32.self))
+        }
+    }
+
+    /// A conta da parte do arquivo, separada da leitura para dar para testar.
+    /// Contador 0: o arquivo não tem blocos de dados próprios (comprimido pelo
+    /// macOS, o conteúdo fica num anexo) e o APFS não sabe dizer o que ele divide;
+    /// conta os blocos. Comparando arquivo a arquivo, 486 dos 487 que davam
+    /// metade sem ser clone em ~/Library/Developer eram comprimidos (2026-12-17).
+    static func share(allocated: Int64, private own: Int64, refcount: UInt32) -> Int64 {
+        guard allocated > 0, refcount > 0 else { return allocated }
+        let own = min(max(0, own), allocated)
+        return own + (allocated - own) / max(2, Int64(refcount))
+    }
+
+    /// Marca do inode: o arquivo pode dividir blocos com outro (clone). Leitura
+    /// barata, sem percorrer os blocos. Sem a marca (ou sem resposta), não divide.
+    private static func mayShareBlocks(_ path: UnsafePointer<CChar>) -> Bool {
+        let want = attrgroup_t(ATTR_CMNEXT_EXT_FLAGS)
+        var al = attrlist()
+        al.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        al.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS)
+        al.forkattr = want
+        return withUnsafeTemporaryAllocation(byteCount: 64, alignment: 8) { buf -> Bool in
+            guard let base = buf.baseAddress,
+                  getattrlist(path, &al, base, buf.count, UInt32(FSOPT_ATTR_CMN_EXTENDED | FSOPT_NOFOLLOW)) == 0
+            else { return false }
+            let raw = UnsafeRawBufferPointer(buf)
+            guard raw.loadUnaligned(fromByteOffset: 4, as: attribute_set_t.self).forkattr & want == want else { return false }
+            let flags = raw.loadUnaligned(fromByteOffset: 4 + MemoryLayout<attribute_set_t>.size, as: UInt64.self)
+            return flags & UInt64(EF_MAY_SHARE_BLOCKS) != 0
+        }
+    }
+
+    /// `fairShare` para um caminho em `String`.
+    static func fairShare(path: String, allocated: Int64) -> Int64 {
+        path.withCString { fairShare($0, allocated: allocated) }
+    }
 
     /// Mede `path` inteira sem seguir links nem cruzar para outro volume.
     static func measure(path: String, name: String? = nil, kind: MapNode.Kind = .folder,
@@ -242,6 +338,14 @@ enum DiskMapBuilder {
                     size = 0
                     tally.hardLinkRepeats += 1
                 }
+                if info == FTS_F && size > 0 {
+                    let share = fairShare(e.fts_accpath, allocated: size)
+                    if share < size {
+                        tally.cloneFiles += 1
+                        tally.cloneSharedBytes += size - share
+                        size = share
+                    }
+                }
                 if stack.isEmpty {
                     var node = MapNode(name: rootName, path: path, kind: .file, bytes: size, files: 1)
                     node.floor = floor
@@ -280,28 +384,98 @@ enum DiskMapBuilder {
     }
 }
 
-// MARK: - Plano da home
+// MARK: - Plano da medição
 
-/// O que medir na home, dividido em partes independentes: cada pasta da home e
-/// cada pasta da Library vira um trabalho próprio. Assim uma parte que trava
-/// (provedor de nuvem morto) perde só ela, e o mapa vai aparecendo por partes.
+/// O tamanho dos volumes do disco de inicialização, lido do sistema (`statfs`).
+/// No disco inteiro, o mapa percorre só o volume de dados; o resto entra por aqui.
+struct DiskVolumes: Sendable, Equatable {
+    var name: String
+    /// Volume do macOS, selado e só de leitura: nada ali se apaga.
+    var system: Int64
+    /// Volume de dados, o que o mapa percorre (apps, contas, /private, /opt…).
+    var data: Int64
+    /// Memória virtual (/System/Volumes/VM).
+    var swap: Int64
+    /// O que todos os volumes do contêiner APFS usam juntos (centro da pizza).
+    var containerUsed: Int64
+    var containerTotal: Int64
+
+    /// Preboot, Recovery, Update…: o que sobra do contêiner.
+    var otherVolumes: Int64 { max(0, containerUsed - system - data - swap) }
+
+    static let dataRoot = "/System/Volumes/Data"
+    static let swapMount = "/System/Volumes/VM"
+
+    /// Lido agora. Nil fora do arranjo do macOS 10.15+ (volume de sistema +
+    /// volume de dados no mesmo contêiner): aí não há o que separar.
+    static func current(systemRoot: String = "/", dataRoot: String = dataRoot) -> DiskVolumes? {
+        func fs(_ path: String) -> statfs? {
+            var s = statfs()
+            return statfs(path, &s) == 0 ? s : nil
+        }
+        guard let sys = fs(systemRoot), let data = fs(dataRoot),
+              let systemUsed = spaceUsed(systemRoot), let dataUsed = spaceUsed(dataRoot) else { return nil }
+        let bs = Int64(sys.f_bsize)
+        // Volumes do mesmo contêiner APFS veem o mesmo tamanho total. O livre não
+        // serve para comparar: muda entre uma leitura e outra com o disco em uso
+        // (uma medição do disco inteiro saiu sem as fatias do sistema por isso).
+        guard sys.f_blocks == data.f_blocks else { return nil }
+        var swap: Int64 = 0
+        if let vm = fs(swapMount), vm.f_blocks == sys.f_blocks { swap = spaceUsed(swapMount) ?? 0 }
+        let name = (try? URL(fileURLWithPath: systemRoot).resourceValues(forKeys: [.volumeLocalizedNameKey]))?
+            .volumeLocalizedName ?? "Macintosh HD"
+        return DiskVolumes(name: name, system: systemUsed, data: dataUsed, swap: swap,
+                           containerUsed: Int64(sys.f_blocks - sys.f_bavail) * bs,
+                           containerTotal: Int64(sys.f_blocks) * bs)
+    }
+
+    /// O que um volume do APFS usa. No `statfs` o livre é o do contêiner inteiro,
+    /// então "total menos livre" dava o uso do contêiner para cada volume (475 GB
+    /// para o sistema, que tem 13,8). O `df` lê este atributo; conferido igual.
+    static func spaceUsed(_ mount: String) -> Int64? {
+        var al = attrlist()
+        al.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        al.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_SPACEUSED)
+        return withUnsafeTemporaryAllocation(byteCount: 32, alignment: 8) { buf -> Int64? in
+            guard let base = buf.baseAddress, getattrlist(mount, &al, base, buf.count, 0) == 0 else { return nil }
+            // Tamanho (4) + ATTR_VOL_SPACEUSED (8).
+            let used = Int64(UnsafeRawBufferPointer(buf).loadUnaligned(fromByteOffset: 4, as: off_t.self))
+            return used > 0 ? used : nil
+        }
+    }
+}
+
+/// O que medir, dividido em partes independentes: cada pasta da home e cada
+/// pasta da Library vira um trabalho próprio (no disco inteiro, também cada
+/// pasta do volume de dados e cada conta). Assim uma parte que trava (provedor
+/// de nuvem morto) perde só ela, e o mapa vai aparecendo por partes.
 struct DiskMapPlan: Sendable {
+    enum Scope: String, Sendable { case home, disk }
+    /// Onde o resultado de um trabalho entra na árvore.
+    enum Parent: Sendable { case home, library, users, disk }
+
     struct Job: Sendable {
         let path: String
         let name: String
         let kind: MapNode.Kind
-        /// Filho da Library (senão, filho direto da raiz).
-        let inLibrary: Bool
+        let parent: Parent
     }
 
     let home: String
+    var scope = Scope.home
     var jobs: [Job] = []
     /// Pastas que o plano decidiu não abrir.
-    var skipped: [(node: MapNode, inLibrary: Bool)] = []
-    /// Arquivos soltos na home e na Library, já medidos.
+    var skipped: [(node: MapNode, parent: Parent)] = []
+    /// Arquivos soltos em cada nível, já medidos.
     var homeFiles = MapNode(name: "", path: "", kind: .folder)
     var libraryFiles = MapNode(name: "", path: "", kind: .folder)
+    var usersFiles = MapNode(name: "", path: "", kind: .folder)
+    var diskFiles = MapNode(name: "", path: "", kind: .folder)
     var hasLibrary = false
+    var hasUsers = false
+    /// A home fica dentro de /Users (senão entra direto no disco).
+    var homeInUsers = false
+    var volumes: DiskVolumes?
     var tally = MapTally()
 
     static let cloudFolders: Set<String> = ["CloudStorage", "Mobile Documents"]
@@ -333,39 +507,107 @@ struct DiskMapPlan: Sendable {
                     if !subIsDir {
                         plan.addLoose(subPath, into: \.libraryFiles)
                     } else if cloudFolders.contains(sub) {
-                        plan.skip(subPath, name: sub, reason: .cloud, inLibrary: true)
+                        plan.skip(subPath, name: sub, reason: .cloud, parent: .library)
                     } else if otherAppsFolders.contains(sub) && !fullDiskAccess {
-                        plan.skip(subPath, name: sub, reason: .otherApps, inLibrary: true)
+                        plan.skip(subPath, name: sub, reason: .otherApps, parent: .library)
                     } else {
-                        plan.jobs.append(Job(path: subPath, name: sub, kind: .folder, inLibrary: true))
+                        plan.jobs.append(Job(path: subPath, name: sub, kind: .folder, parent: .library))
                     }
                 }
                 continue
             }
-            plan.jobs.append(Job(path: path, name: name, kind: .folder, inLibrary: false))
+            plan.jobs.append(Job(path: path, name: name, kind: .folder, parent: .home))
         }
         for (path, kind) in [(systemTemp, MapNode.Kind.systemTemp), (sharedTemp, .sharedTemp)] {
             guard let path, FileManager.default.fileExists(atPath: path) else { continue }
             plan.jobs.append(Job(path: path, name: (path as NSString).lastPathComponent,
-                                 kind: kind, inLibrary: false))
+                                 kind: kind, parent: .home))
         }
         return plan
     }
 
-    private mutating func skip(_ path: String, name: String, reason: MapSkip, inLibrary: Bool) {
-        skipped.append((MapNode(name: name, path: path, kind: .folder, status: .skipped(reason)), inLibrary))
+    /// O disco inteiro. Não dá para percorrer `/`: no macOS o volume do sistema e
+    /// o de dados têm o mesmo `st_dev`, e /Users é a mesma pasta (mesmo inode) que
+    /// /System/Volumes/Data/Users (firmlink), então tudo seria contado duas vezes
+    /// (medido em 2026-12-17). O plano percorre o volume de dados pasta por pasta,
+    /// a home com as regras de sempre (nuvem e dados de outros apps), e o resto
+    /// (sistema, memória virtual, outros volumes) vem do tamanho de cada volume.
+    /// `/private` já inclui /var/folders e /tmp: os temporários não entram à parte.
+    static func makeDisk(home: String, fullDiskAccess: Bool, volumes: DiskVolumes?,
+                         dataRoot: String = DiskVolumes.dataRoot, systemRoot: String = "/") -> DiskMapPlan {
+        var plan = make(home: home, fullDiskAccess: fullDiskAccess, systemTemp: nil)
+        plan.scope = .disk
+        plan.volumes = volumes
+        plan.diskFiles = MapNode(name: volumes?.name ?? (systemRoot as NSString).lastPathComponent,
+                                 path: systemRoot, kind: .folder)
+        let realHome = TempFiles.canonical(home) ?? home
+        for (name, isDir) in entries(of: dataRoot) {
+            let path = visiblePath(name, dataRoot: dataRoot, systemRoot: systemRoot)
+            if !isDir {
+                plan.addLoose(path, into: \.diskFiles)
+                continue
+            }
+            guard name == "Users" else {
+                plan.jobs.append(Job(path: path, name: name, kind: .folder, parent: .disk))
+                continue
+            }
+            plan.hasUsers = true
+            plan.tally.enumerated += 1
+            plan.tally.dirs += 1
+            plan.usersFiles = MapNode(name: name, path: path, kind: .folder)
+            let realUsers = (dataRoot as NSString).appendingPathComponent(name)
+            for (user, userIsDir) in entries(of: realUsers) {
+                let userPath = (path as NSString).appendingPathComponent(user)
+                let real = (realUsers as NSString).appendingPathComponent(user)
+                if !userIsDir {
+                    plan.addLoose(userPath, into: \.usersFiles)
+                } else if TempFiles.canonical(real) == realHome || userPath == home {
+                    // A home tem plano próprio; aqui só conta a pasta dela.
+                    plan.homeInUsers = true
+                    plan.tally.enumerated += 1
+                    plan.tally.dirs += 1
+                } else {
+                    plan.jobs.append(Job(path: userPath, name: user, kind: .folder, parent: .users))
+                }
+            }
+        }
+        return plan
+    }
+
+    /// O caminho que a pessoa conhece: /Applications em vez de
+    /// /System/Volumes/Data/Applications quando os dois são a mesma pasta
+    /// (firmlink). Pasta só do volume de dados fica com o caminho dele.
+    static func visiblePath(_ name: String, dataRoot: String, systemRoot: String) -> String {
+        let visible = (systemRoot as NSString).appendingPathComponent(name)
+        let real = (dataRoot as NSString).appendingPathComponent(name)
+        var a = stat(), b = stat()
+        guard lstat(visible, &a) == 0, lstat(real, &b) == 0,
+              a.st_dev == b.st_dev, a.st_ino == b.st_ino else { return real }
+        return visible
+    }
+
+    private mutating func skip(_ path: String, name: String, reason: MapSkip, parent: Parent) {
+        skipped.append((MapNode(name: name, path: path, kind: .folder, status: .skipped(reason)), parent))
         tally.enumerated += 1
         tally.dirs += 1
     }
 
-    /// Arquivo (ou link) solto direto na home ou na Library.
+    /// Arquivo (ou link) solto direto num dos níveis do plano.
     private mutating func addLoose(_ path: String, into key: WritableKeyPath<DiskMapPlan, MapNode>) {
         tally.enumerated += 1
         var st = stat()
         guard lstat(path, &st) == 0 else { tally.errors += 1; return }
         let mode = st.st_mode & S_IFMT
         if mode == S_IFLNK { tally.symlinks += 1 } else if mode == S_IFREG { tally.files += 1 } else { tally.special += 1 }
-        let size = Int64(st.st_blocks) * 512
+        var size = Int64(st.st_blocks) * 512
+        if mode == S_IFREG && size > 0 {
+            let share = DiskMapBuilder.fairShare(path: path, allocated: size)
+            if share < size {
+                tally.cloneFiles += 1
+                tally.cloneSharedBytes += size - share
+                size = share
+            }
+        }
         if mode == S_IFREG && size >= DiskMapBuilder.defaultFloor {
             self[keyPath: key].absorb(MapNode(name: (path as NSString).lastPathComponent, path: path,
                                               kind: .file, bytes: size, files: 1))
@@ -388,24 +630,62 @@ struct DiskMapPlan: Sendable {
         }
     }
 
+    /// Caminhos das fatias que vêm do tamanho de um volume (não são pastas).
+    static let systemSlicePath = "@system"
+    static let swapSlicePath = "@swap"
+    static let otherVolumesSlicePath = "@volumes"
+    static let unmeasuredSlicePath = "@unmeasured"
+
     /// Junta o que já foi medido (`done`, por índice de trabalho) numa árvore.
     /// Trabalho ainda sem resultado entra como fatia "medindo…" de tamanho zero.
-    func assemble(_ done: [Int: MapNode]) -> MapNode {
+    /// `finished`: no disco inteiro, só no fim entra a fatia do que o volume de
+    /// dados usa e o mapa não conseguiu ler (no meio da medição ela seria quase
+    /// o disco todo).
+    func assemble(_ done: [Int: MapNode], finished: Bool = false) -> MapNode {
         var library = libraryFiles
-        var root = homeFiles
+        var home = homeFiles
+        var users = usersFiles
+        var disk = diskFiles
+        func attach(_ node: MapNode, to parent: Parent) {
+            switch parent {
+            case .home: home.absorb(node)
+            case .library: library.absorb(node)
+            case .users: users.absorb(node)
+            case .disk: disk.absorb(node)
+            }
+        }
         for (i, job) in jobs.enumerated() {
-            let node = done[i] ?? MapNode(name: job.name, path: job.path, kind: job.kind, status: .pending)
-            if job.inLibrary { library.absorb(node) } else { root.absorb(node) }
+            attach(done[i] ?? MapNode(name: job.name, path: job.path, kind: job.kind, status: .pending), to: job.parent)
         }
-        for s in skipped {
-            if s.inLibrary { library.absorb(s.node) } else { root.absorb(s.node) }
-        }
+        for s in skipped { attach(s.node, to: s.parent) }
         if hasLibrary {
             library.children.sort { $0.bytes > $1.bytes }
-            root.absorb(library)
+            home.absorb(library)
         }
-        root.children.sort { $0.bytes > $1.bytes }
-        return root
+        home.children.sort { $0.bytes > $1.bytes }
+        guard scope == .disk else { return home }
+
+        if homeInUsers { users.absorb(home) } else { disk.absorb(home) }
+        if hasUsers {
+            users.children.sort { $0.bytes > $1.bytes }
+            disk.absorb(users)
+        }
+        if let v = volumes {
+            let measuredData = disk.bytes
+            var slices: [(String, String, MapNode.Kind, Int64)] = [
+                ("macOS", Self.systemSlicePath, .systemVolume, v.system),
+                ("Virtual memory", Self.swapSlicePath, .swapVolume, v.swap),
+                ("Other system volumes", Self.otherVolumesSlicePath, .otherVolumes, v.otherVolumes),
+            ]
+            if finished {
+                slices.append(("Not readable", Self.unmeasuredSlicePath, .unmeasured, max(0, v.data - measuredData)))
+            }
+            for (name, path, kind, bytes) in slices where bytes > 0 {
+                disk.absorb(MapNode(name: name, path: path, kind: kind, bytes: bytes))
+            }
+        }
+        disk.children.sort { $0.bytes > $1.bytes }
+        return disk
     }
 }
 
@@ -494,6 +774,10 @@ final class DiskMapper: ObservableObject {
     @Published private(set) var refining: Set<String> = []
     /// Muda a cada troca da árvore: chave barata para recalcular o desenho.
     @Published private(set) var revision = 0
+    /// Sua pasta (home) ou o disco inteiro.
+    @Published private(set) var scope = DiskMapPlan.Scope.home
+    /// Tamanho dos volumes no disco inteiro (nil na home).
+    @Published private(set) var volumes: DiskVolumes?
 
     private var generation = 0
     private var progress: MapProgress?
@@ -502,11 +786,20 @@ final class DiskMapper: ObservableObject {
     private var done: [Int: MapNode] = [:]
     private var jobsTally = MapTally()
     private var started = Date()
+    /// Última medição completa de cada escopo: trocar de escopo e voltar não mede de novo.
+    private var saved: [DiskMapPlan.Scope: (root: MapNode, tally: MapTally, at: Date?, volumes: DiskVolumes?)] = [:]
 
     /// Sem Acesso Total ao Disco o macOS esconde ~/Library/Safari (mesmo teste
     /// do analytics): é o sinal de que dá para abrir Containers sem pedido.
     nonisolated static var fullDiskAccess: Bool {
         (try? FileManager.default.contentsOfDirectory(atPath: NSHomeDirectory() + "/Library/Safari")) != nil
+    }
+
+    /// Caminho real de uma pasta pedida no CLI. `resolvingSymlinksInPath` tira o
+    /// /private da frente e devolve /tmp ou /var, que são links: o mapa media o
+    /// link e dava "Zero KB" com a conta fechada (visto em 2026-12-17).
+    nonisolated static func resolve(_ path: String) -> String? {
+        TempFiles.canonical((path as NSString).expandingTildeInPath)
     }
 
     /// Temporários do usuário (/private/var/folders/…/T), fora da home.
@@ -531,13 +824,16 @@ final class DiskMapper: ObservableObject {
         let fda = Self.fullDiskAccess
         let temp = Self.systemTemp
         let shared = Self.sharedTemp
+        let scope = self.scope
         ticker?.invalidate()
         ticker = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.entries = progress.entries }
         }
         // O dono é único (`shared`) e vive o app inteiro: capturar forte é seguro.
         DispatchQueue.global(qos: .userInitiated).async {
-            let plan = DiskMapPlan.make(home: home, fullDiskAccess: fda, systemTemp: temp, sharedTemp: shared)
+            let plan = scope == .disk
+                ? DiskMapPlan.makeDisk(home: home, fullDiskAccess: fda, volumes: DiskVolumes.current())
+                : DiskMapPlan.make(home: home, fullDiskAccess: fda, systemTemp: temp, sharedTemp: shared)
             // Fila principal (FIFO): o começo, cada parte e o fim chegam em ordem.
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self.begin(plan, gen: gen) }
@@ -550,6 +846,32 @@ final class DiskMapper: ObservableObject {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self.finish(gen: gen) }
             }
+        }
+    }
+
+    /// Troca entre a home e o disco inteiro. Medição em andamento é cancelada;
+    /// a última medição completa do outro escopo volta na hora.
+    func setScope(_ new: DiskMapPlan.Scope) {
+        guard new != scope else { return }
+        if measuring {
+            cancel()
+        } else if let root, measuredAt != nil {
+            saved[scope] = (root, tally, measuredAt, volumes)
+        }
+        scope = new
+        if let s = saved[new] {
+            root = s.root
+            tally = s.tally
+            measuredAt = s.at
+            volumes = s.volumes
+            revision += 1
+        } else {
+            root = nil
+            tally = MapTally()
+            measuredAt = nil
+            volumes = nil
+            revision += 1
+            measure()
         }
     }
 
@@ -593,6 +915,7 @@ final class DiskMapper: ObservableObject {
     private func begin(_ plan: DiskMapPlan, gen: Int) {
         guard gen == generation else { return }
         self.plan = plan
+        volumes = plan.volumes
         root = plan.assemble(done)
         revision += 1
     }
@@ -607,6 +930,8 @@ final class DiskMapper: ObservableObject {
 
     private func finish(gen: Int) {
         guard gen == generation, let plan else { return }
+        root = plan.assemble(done, finished: true)
+        revision += 1
         var total = plan.tally
         total.add(jobsTally)
         tally = total
@@ -616,6 +941,6 @@ final class DiskMapper: ObservableObject {
         ticker?.invalidate()
         let secs = Date().timeIntervalSince(started)
         let bucket = secs < 15 ? "lt15s" : secs < 30 ? "lt30s" : secs < 60 ? "lt60s" : secs < 120 ? "lt120s" : "gte120s"
-        Analytics.uiChanged(kind: "map_measured", value: bucket)
+        Analytics.uiChanged(kind: "map_measured", value: bucket, method: plan.scope.rawValue)
     }
 }

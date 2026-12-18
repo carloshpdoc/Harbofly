@@ -315,4 +315,162 @@ final class DiskMapTests: XCTestCase {
         XCTAssertEqual(MapPalette.color(for: seg, node: full, known: known),
                        MapPalette.color(MapPalette.rgb(.info)))
     }
+
+    // MARK: 2.1: itens aninhados, clones e disco inteiro
+
+    /// Worktree informativo de 4,71 GB já inclui o `Tuist/.build` seguro de 3,9 GB:
+    /// o detalhe somava os dois e a cor seguia o de fora (visto em 2026-12-16).
+    func testNestedCleanupItemsAreCountedOnce() {
+        let k = MapKnowledge([
+            CleanTarget(url: URL(fileURLWithPath: "/h/dev/wt"), detailKey: \.tempCursor, tier: .info, bytes: 4710),
+            CleanTarget(url: URL(fileURLWithPath: "/h/dev/wt/Tuist/.build"), detailKey: \.tempCursor,
+                        tier: .safe, bytes: 3900),
+        ], home: "/h")
+        XCTAssertEqual(k.inside("/h/dev"), [.info: 810, .safe: 3900])
+        XCTAssertEqual(k.owner(of: "/h/dev/wt/Tuist/.build/x")?.tier, .safe, "o item mais de dentro é o dono")
+        XCTAssertEqual(k.owner(of: "/h/dev/wt/src")?.tier, .info)
+    }
+
+    /// "Application Support" da limpeza é o resto fora dos apps listados: o item de
+    /// fora é menor que os de dentro, então não os inclui e os dois contam.
+    func testOuterItemThatExcludesInnerOnesKeepsBoth() {
+        let k = MapKnowledge([
+            CleanTarget(url: URL(fileURLWithPath: "/h/Library/Application Support"), detailKey: \.tempCursor,
+                        tier: .caution, bytes: 100),
+            CleanTarget(url: URL(fileURLWithPath: "/h/Library/Application Support/Cursor"), detailKey: \.tempCursor,
+                        tier: .safe, bytes: 500),
+        ], home: "/h")
+        XCTAssertEqual(k.inside("/h/Library"), [.caution: 100, .safe: 500])
+    }
+
+    /// No disco inteiro o centro é "/": tudo está dentro dele.
+    func testDiskRootSeesEverythingInside() {
+        let k = MapKnowledge([
+            CleanTarget(url: URL(fileURLWithPath: "/opt/homebrew/cache"), detailKey: \.tempCursor, tier: .safe, bytes: 7),
+        ], home: "/h")
+        XCTAssertEqual(k.inside("/"), [.safe: 7])
+    }
+
+    /// Arquivo grande e fatia de volume são achados: o detalhe mostrava a pasta do
+    /// centro ao passar o mouse num arquivo.
+    func testFindReachesFilesAndVolumeSlices() {
+        var r = MapNode(name: "d", path: "/", kind: .folder)
+        r.floor = 1
+        r.absorb(MapNode(name: "big.iso", path: "/big.iso", kind: .file, bytes: 10, files: 1))
+        r.absorb(MapNode(name: "macOS", path: DiskMapPlan.systemSlicePath, kind: .systemVolume, bytes: 20))
+        XCTAssertEqual(r.find("/big.iso")?.kind, .file)
+        XCTAssertEqual(r.find(DiskMapPlan.systemSlicePath)?.kind, .systemVolume)
+        XCTAssertEqual(r.find(DiskMapPlan.systemSlicePath)?.isDirectory, false)
+    }
+
+    private func blocks(_ path: String) -> Int64 {
+        var st = stat()
+        return lstat(path, &st) == 0 ? Int64(st.st_blocks) * 512 : 0
+    }
+
+    /// Três clones de 4 MB ocupam 4 MB, não 12: cada cópia conta a parte dela. Pelos
+    /// blocos, 39 cópias do Chrome davam 63,5 GB e no máximo 7 eram reais.
+    func testClonesShareTheirSpace() throws {
+        let a = try file("clones/a.bin", bytes: 4 * mb)
+        for n in ["b", "c"] {
+            XCTAssertEqual(clonefile(a.path, root.appendingPathComponent("clones/\(n).bin").path, 0), 0)
+        }
+        let alloc = blocks(a.path)
+        try XCTSkipIf(DiskMapBuilder.fairShare(path: a.path, allocated: alloc) == alloc,
+                      "este volume não informa clones")
+        let dir = root.appendingPathComponent("clones").path
+        let (node, tally) = DiskMapBuilder.measure(path: dir, progress: MapProgress())
+        XCTAssertTrue(tally.coverageOK, "\(tally)")
+        XCTAssertEqual(tally.cloneFiles, 3)
+        XCTAssertLessThanOrEqual(abs(node.bytes - blocks(dir) - alloc), 3, "divisão inteira: até 1 byte por cópia")
+        XCTAssertLessThanOrEqual(abs(tally.cloneSharedBytes - 2 * alloc), 3)
+
+        // Arquivo sem clone conta inteiro.
+        let solo = try file("solo.bin", bytes: 2 * mb)
+        XCTAssertEqual(DiskMapBuilder.fairShare(path: solo.path, allocated: blocks(solo.path)), blocks(solo.path))
+    }
+
+    /// A conta da parte de cada arquivo: clones dividem o que é comum; cópia
+    /// alterada diz 1 na família e ainda divide o resto (nunca por menos de 2);
+    /// comprimido diz 0 e conta os blocos (o APFS não sabe o que ele divide).
+    func testFileShareRules() {
+        XCTAssertEqual(DiskMapBuilder.share(allocated: 900, private: 900, refcount: 1), 900, "sem clone")
+        XCTAssertEqual(DiskMapBuilder.share(allocated: 900, private: 0, refcount: 3), 300, "três clones iguais")
+        XCTAssertEqual(DiskMapBuilder.share(allocated: 1000, private: 200, refcount: 1), 600, "cópia alterada")
+        XCTAssertEqual(DiskMapBuilder.share(allocated: 1000, private: 0, refcount: 0), 1000, "comprimido")
+        XCTAssertEqual(DiskMapBuilder.share(allocated: 1000, private: 5000, refcount: 2), 1000, "privado acima do alocado")
+    }
+
+    /// Disco inteiro: a home entra uma vez só (pelo plano dela, com as regras de
+    /// nuvem), outra conta e as pastas do volume de dados entram como partes, e no
+    /// fim o que o volume usa e o mapa não leu vira fatia própria: a pizza soma o
+    /// que o contêiner usa.
+    func testDiskPlanCountsHomeOnceAndClosesWithTheVolumes() throws {
+        try file("Data/Users/me/Projects/p.bin", bytes: 2 * mb)
+        try file("Data/Users/me/Library/CloudStorage/Drive/f.bin", bytes: 10)
+        try file("Data/Users/other/x.bin", bytes: 1 * mb)
+        try file("Data/Applications/App.app/bin", bytes: 3 * mb)
+        try file("Data/loose.bin", bytes: 10)
+        let data = root.appendingPathComponent("Data").path
+        let home = data + "/Users/me"
+        let v = DiskVolumes(name: "Disco", system: Int64(10 * mb), data: Int64(100 * mb), swap: Int64(2 * mb),
+                            containerUsed: Int64(120 * mb), containerTotal: Int64(500 * mb))
+        let plan = DiskMapPlan.makeDisk(home: home, fullDiskAccess: true, volumes: v,
+                                        dataRoot: data, systemRoot: root.path)
+        XCTAssertTrue(plan.homeInUsers)
+        let jobs = Set(plan.jobs.map { "\($0.parent):\($0.name)" })
+        XCTAssertTrue(jobs.isSuperset(of: ["users:other", "disk:Applications", "home:Projects"]), "\(jobs)")
+        XCTAssertFalse(jobs.contains("users:me"), "a home não é medida duas vezes")
+        XCTAssertFalse(plan.jobs.contains { $0.kind == .systemTemp || $0.kind == .sharedTemp },
+                       "/private já inclui os temporários")
+        XCTAssertTrue(plan.skipped.contains { $0.node.status == .skipped(.cloud) })
+
+        let lock = NSLock()
+        nonisolated(unsafe) var done: [Int: MapNode] = [:]
+        nonisolated(unsafe) var jobsTally = MapTally()
+        DiskMapRunner.run(plan, progress: MapProgress()) { i, node, t in
+            lock.lock(); done[i] = node; jobsTally.add(t); lock.unlock()
+        }
+        var tally = plan.tally
+        tally.add(jobsTally)
+        XCTAssertTrue(tally.coverageOK, "\(tally)")
+
+        XCTAssertNil(plan.assemble(done).find(DiskMapPlan.unmeasuredSlicePath),
+                     "no meio da medição a fatia do não lido seria quase o disco todo")
+        let tree = plan.assemble(done, finished: true)
+        XCTAssertEqual(tree.path, root.path)
+        XCTAssertEqual(tree.bytes, v.containerUsed)
+        XCTAssertEqual(tree.find(DiskMapPlan.systemSlicePath)?.bytes, v.system)
+        XCTAssertEqual(tree.find(DiskMapPlan.swapSlicePath)?.bytes, v.swap)
+        XCTAssertEqual(tree.find(DiskMapPlan.otherVolumesSlicePath)?.bytes, Int64(8 * mb))
+        let me = try XCTUnwrap(tree.find(home))
+        XCTAssertGreaterThanOrEqual(me.bytes, Int64(2 * mb))
+        XCTAssertNotNil(tree.find(data + "/Users/other"))
+
+        // Medido mais que o volume diz usar (clone dividido com fora, por exemplo):
+        // a fatia do não lido some em vez de ficar negativa.
+        var tight = plan
+        tight.volumes?.data = 1
+        XCTAssertNil(tight.assemble(done, finished: true).find(DiskMapPlan.unmeasuredSlicePath))
+    }
+
+    /// Cada volume com o próprio uso: pelo `statfs` todo volume do APFS dava o uso
+    /// do contêiner inteiro, e o mapa mostrava sistema, dados e memória virtual com
+    /// 475 GB cada (visto em 2026-12-17).
+    func testVolumesReportTheirOwnUse() throws {
+        let v = try XCTUnwrap(DiskVolumes.current(), "disco de inicialização sem volume de sistema e de dados")
+        XCTAssertGreaterThan(v.system, 0)
+        XCTAssertGreaterThan(v.data, 0)
+        XCTAssertLessThan(v.system, v.containerUsed)
+        XCTAssertLessThanOrEqual(v.system + v.data + v.swap, v.containerUsed)
+        XCTAssertLessThanOrEqual(v.containerUsed, v.containerTotal)
+    }
+
+    /// `harbofly map /tmp` dava "Zero KB" com a conta fechada: o caminho perdia o
+    /// /private e o mapa media o link.
+    func testCLIPathKeepsThePrivatePrefix() {
+        XCTAssertEqual(DiskMapper.resolve("/tmp"), "/private/tmp")
+        XCTAssertEqual(DiskMapper.resolve("/var"), "/private/var")
+        XCTAssertNil(DiskMapper.resolve("/nao/existe/\(UUID().uuidString)"))
+    }
 }
