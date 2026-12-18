@@ -94,9 +94,25 @@ enum APFSClone {
         guard let fa = try? FileHandle(forReadingFrom: a),
               let fb = try? FileHandle(forReadingFrom: b) else { return false }
         defer { try? fa.close(); try? fb.close() }
+        return streamsEqual({ try autoreleasepool { try fa.read(upToCount: 1 << 20) } },
+                            { try autoreleasepool { try fb.read(upToCount: 1 << 20) } })
+    }
+
+    /// Compara dois fluxos pedaço a pedaço (`nil` do leitor = fim). Erro de
+    /// leitura em qualquer um é "diferente", nunca "igual": antes o erro virava
+    /// "fim do arquivo", e dois arquivos que davam erro no mesmo ponto (só na
+    /// nuvem com o iCloud fora do ar, EIO) saíam idênticos. Aqui isso deixava
+    /// trocar uma cópia editada pelo clone do original; nas duplicatas, punha a
+    /// cópia na lista de apagar.
+    static func streamsEqual(_ a: () throws -> Data?, _ b: () throws -> Data?) -> Bool {
         while true {
-            let da = autoreleasepool { (try? fa.read(upToCount: 1 << 20)) ?? Data() }
-            let db = autoreleasepool { (try? fb.read(upToCount: 1 << 20)) ?? Data() }
+            let da: Data, db: Data
+            do {
+                da = try a() ?? Data()
+                db = try b() ?? Data()
+            } catch {
+                return false
+            }
             if da != db { return false }
             if da.isEmpty { return true }
         }

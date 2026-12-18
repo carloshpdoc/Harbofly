@@ -42,11 +42,17 @@ struct DuplicatesView: View {
         ZStack {
             VStack(alignment: .leading, spacing: 8) {
                 dupHeader
-                foldersRow
-                Divider()
-                listSection
-                Divider()
-                footer
+                ListWithInspector {
+                    VStack(alignment: .leading, spacing: 8) {
+                        foldersRow
+                        Divider()
+                        listSection
+                        Divider()
+                        footer
+                    }
+                } inspector: {
+                    dupPanel
+                }
             }
             .disabled(confirming)
 
@@ -76,15 +82,6 @@ struct DuplicatesView: View {
                 Text(L10n.dupTitle).font(.headline)
                 Spacer()
                 if scanner.scanning || scanner.deleting { ProgressView().controlSize(.small) }
-                // Este painel olha pastas da pasta pessoal. Disco externo, pen
-                // drive e comparação entre discos vivem na janela "Discos".
-                Button {
-                    presentVolumesWindow(using: openWindow)
-                } label: {
-                    Label(L10n.volumesTitle, systemImage: "externaldrive")
-                        .font(.caption)
-                }
-                .help(L10n.volOpenWindow)
             }
             HStack {
                 Text(L10n.dupVerifiedNote)
@@ -269,6 +266,11 @@ struct DuplicatesView: View {
             .help(L10n.clearSelection)
             .disabled(selection.isEmpty)
             Spacer()
+            if scanner.lastDeleteKept > 0, !scanner.deleting {
+                Text(L10n.dupKept(scanner.lastDeleteKept))
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let r = scanner.lastCloneSummary, !scanner.deleting {
                 Text(L10n.cloneResult(cloned: r.cloned, notCloned: r.notCloned, freed: fmt(r.freed)))
                     .font(.caption).foregroundStyle(.green)
@@ -281,16 +283,59 @@ struct DuplicatesView: View {
                                                total: scanner.deletingTotal))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            } else {
+            }
+        }
+    }
+
+    // MARK: painel
+
+    /// O que está marcado e o que dá para fazer: Lixeira (com a confirmação de
+    /// sempre) ou clone APFS. Disco externo e comparação entre discos vivem na
+    /// janela "Discos": este painel olha pastas da pasta pessoal.
+    @ViewBuilder
+    private var dupPanel: some View {
+        if !allCopies.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(selection.isEmpty ? L10n.dupPanelEmpty : L10n.dupMarked(fmt(selectedBytes)))
+                    .font(.callout.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                // O rótulo segue a preferência que a confirmação vai usar: com
+                // "excluir de vez" ligado, prometer Lixeira levava a uma exclusão
+                // permanente (revisão de segurança, 2026-12-17).
                 Button {
                     confirming = true
                 } label: {
-                    Text(selection.isEmpty ? L10n.delete : L10n.deleteWithSize(fmt(selectedBytes)))
+                    Text(deletePermanently ? L10n.deleteWithSize(fmt(selectedBytes))
+                                           : L10n.dupTrashCopies(selectedFiles.count))
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).tint(.red)
-                .disabled(selection.isEmpty)
+                .buttonStyle(.borderedProminent).tint(deletePermanently ? .red : .accentColor)
+                .disabled(selection.isEmpty || scanner.deleting)
+                Button {
+                    let files = selectedFiles
+                    selection.removeAll()
+                    Analytics.panelAction("duplicates", "clone")
+                    scanner.cloneReplace(files)
+                } label: {
+                    Text(L10n.cloneButton).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(selection.isEmpty || scanner.deleting)
+                Text(L10n.cloneExplainer).font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .inspectorCard()
+        }
+        VStack(alignment: .leading, spacing: 6) {
+            Label(L10n.dupDisksTitle, systemImage: "externaldrive").font(.callout.bold())
+            Text(L10n.dupDisksText).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(L10n.volOpenWindow) {
+                Analytics.panelAction("duplicates", "disks")
+                presentVolumesWindow(using: openWindow)
             }
         }
+        .inspectorCard()
     }
 
     // MARK: overlay de confirmação

@@ -14,10 +14,15 @@ struct UninstallView: View {
     @State private var confirming = false
     @State private var sort: AppSort = .size
     @State private var query = ""
+    /// App em destaque no painel: o último clicado.
+    @State private var focusID: UUID?
     @AppStorage(Prefs.language) private var language = "system"
 
     private var selectedApps: [InstalledApp] { scanner.apps.filter { selection.contains($0.id) } }
     private var selectedBytes: Int64 { selectedApps.reduce(0) { $0 + $1.totalBytes } }
+    private var focusedApp: InstalledApp? {
+        scanner.apps.first { $0.id == focusID } ?? (selectedApps.count == 1 ? selectedApps.first : nil)
+    }
 
     /// Apps ordenados pelo critério escolhido. lastUsed nil (sem dado do
     /// Spotlight) vai pro fim quando ordena por uso.
@@ -76,50 +81,10 @@ struct UninstallView: View {
             } else if scanner.apps.isEmpty {
                 Text(L10n.nothingFound).frame(maxWidth: .infinity, minHeight: 440)
             } else {
-                HStack(spacing: 6) {
-                    Text(L10n.sortBy).font(.caption).foregroundStyle(.secondary)
-                    Picker("", selection: $sort) {
-                        ForEach(AppSort.allCases, id: \.self) { Text(sortLabel($0)).tag($0) }
-                    }
-                    .labelsHidden().fixedSize()
-                    Spacer()
-                    HStack(spacing: 4) {
-                        Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
-                        TextField(L10n.searchApps, text: $query).textFieldStyle(.plain).frame(width: 130)
-                        if !query.isEmpty {
-                            Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                                .buttonStyle(.plain).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(Color.gray.opacity(0.12))
-                    .clipShape(Capsule())
-                }
-                ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(visibleApps) { row($0) }
-                    }
-                    .padding(.trailing, 4)
-                }
-                .frame(minHeight: 240, maxHeight: .infinity)
-                Divider()
-                HStack {
-                    Button(L10n.clearSelection) { selection.removeAll() }
-                        .disabled(selection.isEmpty)
-                    Button(L10n.rescan) { scanner.scan() }
-                        .disabled(scanner.scanning || scanner.deleting)
-                    Spacer()
-                    if scanner.justFinished && scanner.lastFreedBytes > 0 {
-                        Text(L10n.trashed(fmt(scanner.lastFreedBytes)))
-                            .font(.caption).foregroundStyle(.green)
-                    }
-                    Button {
-                        confirming = true
-                    } label: {
-                        Text(L10n.uninstallSelected(fmt(selectedBytes)))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(selectedApps.isEmpty || scanner.deleting)
+                ListWithInspector {
+                    appList
+                } inspector: {
+                    appPanel
                 }
             }
         }
@@ -141,6 +106,120 @@ struct UninstallView: View {
             if !scanner.scannedOnce && !scanner.scanning { scanner.scan() }
         }
         .onChange(of: confirming) { _, on in if on { Analytics.confirm("uninstall", "shown") } }
+        .onChange(of: focusID) { _, id in if id != nil { Analytics.panelAction("apps", "focus") } }
+    }
+
+    private var appList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text(L10n.sortBy).font(.caption).foregroundStyle(.secondary)
+                Picker("", selection: $sort) {
+                    ForEach(AppSort.allCases, id: \.self) { Text(sortLabel($0)).tag($0) }
+                }
+                .labelsHidden().fixedSize()
+                Spacer()
+                HStack(spacing: 4) {
+                    Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
+                    TextField(L10n.searchApps, text: $query).textFieldStyle(.plain).frame(width: 130)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(Color.gray.opacity(0.12))
+                .clipShape(Capsule())
+            }
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(visibleApps) { row($0) }
+                }
+                .padding(.trailing, 4)
+            }
+            .frame(minHeight: 240, maxHeight: .infinity)
+            Divider()
+            HStack {
+                Button(L10n.clearSelection) { selection.removeAll() }
+                    .disabled(selection.isEmpty)
+                Button(L10n.rescan) { scanner.scan() }
+                    .disabled(scanner.scanning || scanner.deleting)
+                Spacer()
+                if scanner.justFinished && scanner.lastFreedBytes > 0 {
+                    Text(L10n.trashed(fmt(scanner.lastFreedBytes)))
+                        .font(.caption).foregroundStyle(.green)
+                }
+            }
+        }
+    }
+
+    /// Painel: o app em destaque (quanto ocupa e onde) e, com apps marcados, o
+    /// botão de desinstalar.
+    @ViewBuilder
+    private var appPanel: some View {
+        if let app = focusedApp {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: app.appURL.path))
+                        .resizable().frame(width: 36, height: 36)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(app.name).font(.headline).lineLimit(2)
+                        if let used = app.lastUsed {
+                            Text(L10n.lastUsedAgo(relativeAge(used))).font(.caption)
+                                .foregroundStyle(isUnusedLong(used) ? .orange : .secondary)
+                        } else {
+                            Text(L10n.neverOpened).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Divider()
+                partRow(L10n.appPartApp, app.appBytes)
+                // Parte vazia fica de fora: "Zero KB" só poluía (visto na tela em 2026-12-17).
+                if app.leftoverDataBytes > 0 { partRow(L10n.appPartData, app.leftoverDataBytes) }
+                if app.leftoverBytes > app.leftoverDataBytes {
+                    partRow(L10n.appPartCaches, app.leftoverBytes - app.leftoverDataBytes)
+                }
+                Divider()
+                partRow(L10n.appPartTotal, app.totalBytes).font(.callout.bold())
+            }
+            .inspectorCard()
+        }
+        if selectedApps.isEmpty {
+            if focusedApp == nil {
+                Text(L10n.appsPanelHint).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L10n.appsChecked(selectedApps.count, size: fmt(selectedBytes))).font(.callout.bold())
+                // Os nomes de quem vai: o cartão de cima mostra o último clicado,
+                // que pode nem estar marcado, e a busca pode esconder marcados.
+                Text(selectedApps.prefix(Self.namesShown).map(\.name).joined(separator: ", ")
+                     + (selectedApps.count > Self.namesShown ? " +\(selectedApps.count - Self.namesShown)" : ""))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    confirming = true
+                } label: {
+                    Text(L10n.uninstallSelected(fmt(selectedBytes))).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(scanner.deleting)
+                Text(L10n.uninstallConfirmNote).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .inspectorCard()
+        }
+    }
+
+    /// Apps marcados nomeados no cartão de desinstalar antes do "+N".
+    static let namesShown = 6
+
+    private func partRow(_ label: String, _ bytes: Int64) -> some View {
+        HStack {
+            Text(label).font(.callout).lineLimit(1)
+            Spacer(minLength: 8)
+            Text(fmt(bytes)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+        }
     }
 
     /// "Fabricante · Categoria · N rastros" (só as partes que existem).
@@ -182,13 +261,19 @@ struct UninstallView: View {
             Text(fmt(app.totalBytes)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             Toggle("", isOn: Binding(
                 get: { isOn },
-                set: { on in if on { selection.insert(app.id) } else { selection.remove(app.id) } }
+                set: { on in
+                    focusID = app.id
+                    if on { selection.insert(app.id) } else { selection.remove(app.id) }
+                }
             )).labelsHidden()
         }
         .padding(8)
         .background(isOn ? Color.accentColor.opacity(0.12) : Color.gray.opacity(0.06))
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
-        .onTapGesture { if isOn { selection.remove(app.id) } else { selection.insert(app.id) } }
+        .onTapGesture {
+            focusID = app.id
+            if isOn { selection.remove(app.id) } else { selection.insert(app.id) }
+        }
     }
 }

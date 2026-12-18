@@ -1,11 +1,32 @@
 import Foundation
 import Darwin
 
+// MARK: - Ler sem baixar da nuvem
+
+/// Roda `body` com a política do macOS que não baixa itens que estão só na nuvem
+/// (iCloud com "Otimizar armazenamento", Mesa e Documentos no iCloud): ler um
+/// deles falha na hora (EDEADLK) em vez de baixar. Conferido em 2026-12-17: um
+/// arquivo só na nuvem continuou só na nuvem, e o iCloud Drive inteiro (137
+/// pastas e 54,6 mil arquivos só na nuvem) foi listado em 1,2 s sem baixar nada.
+/// A política é da thread, e a thread do GCD é reaproveitada: volta no fim.
+enum NoCloudDownloads {
+    static func run<T>(_ body: () throws -> T) rethrows -> T {
+        let type = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+        let previous = getiopolicy_np(type, IOPOL_SCOPE_THREAD)
+        setiopolicy_np(type, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+        defer { if previous >= 0 { setiopolicy_np(type, IOPOL_SCOPE_THREAD, previous) } }
+        return try body()
+    }
+
+    /// Arquivo que está só na nuvem: não ocupa o disco, e ler baixa.
+    static func isCloudOnly(_ st: stat) -> Bool { st.st_flags & UInt32(SF_DATALESS) != 0 }
+}
+
 // MARK: - Mapa do espaço (1.19)
 
 /// Por que uma pasta ficou de fora do mapa. Toda pasta que o mapa não abre
 /// aparece numa lista com o motivo: nunca some calada do total.
-enum MapSkip: String, Sendable {
+enum MapSkip: String, Sendable, Codable {
     /// iCloud Drive e provedores de nuvem (~/Library/CloudStorage, Mobile
     /// Documents): listar pode baixar arquivos ou travar no kernel.
     case cloud
@@ -22,12 +43,12 @@ enum MapSkip: String, Sendable {
 /// pasta vira `otherBytes`. Medido em 2026-12-16 nesta máquina: a home tem 2,8
 /// milhões de itens, e guardar um nó por arquivo custaria centenas de MB para
 /// desenhar fatias que nem aparecem.
-struct MapNode: Identifiable, Sendable {
-    enum Status: Sendable, Equatable { case measured, pending, skipped(MapSkip) }
+struct MapNode: Identifiable, Sendable, Codable {
+    enum Status: Sendable, Equatable, Codable { case measured, pending, skipped(MapSkip) }
     /// `systemVolume`, `swapVolume`, `otherVolumes` e `unmeasured` só existem no
     /// mapa do disco inteiro: o tamanho vem do volume (`statfs`), não de pasta
     /// percorrida, e o caminho é um nome (`@system`…), não um lugar no Finder.
-    enum Kind: Sendable { case folder, file, systemTemp, sharedTemp,
+    enum Kind: Sendable, Codable { case folder, file, systemTemp, sharedTemp,
                           systemVolume, swapVolume, otherVolumes, unmeasured }
 
     var id: String { path }
@@ -120,7 +141,7 @@ struct MapNode: Identifiable, Sendable {
 
 /// A conta da medição. Cada item que o `fts` devolve termina em exatamente um
 /// balde; se a soma não fecha com `enumerated`, o resultado não vale.
-struct MapTally: Sendable, Equatable {
+struct MapTally: Sendable, Equatable, Codable {
     var enumerated = 0
     var dirs = 0
     var files = 0
@@ -257,9 +278,17 @@ enum DiskMapBuilder {
         path.withCString { fairShare($0, allocated: allocated) }
     }
 
-    /// Mede `path` inteira sem seguir links nem cruzar para outro volume.
+    /// Mede `path` inteira sem seguir links nem cruzar para outro volume, e sem
+    /// baixar o que está só na nuvem (não ocupa o disco, então nada se perde).
     static func measure(path: String, name: String? = nil, kind: MapNode.Kind = .folder,
                         floor: Int64 = defaultFloor, progress: MapProgress) -> (MapNode, MapTally) {
+        NoCloudDownloads.run {
+            measureLocal(path: path, name: name, kind: kind, floor: floor, progress: progress)
+        }
+    }
+
+    private static func measureLocal(path: String, name: String?, kind: MapNode.Kind,
+                                     floor: Int64, progress: MapProgress) -> (MapNode, MapTally) {
         var tally = MapTally()
         let rootName = name ?? (path as NSString).lastPathComponent
         var stack: [MapNode] = []
@@ -388,7 +417,7 @@ enum DiskMapBuilder {
 
 /// O tamanho dos volumes do disco de inicialização, lido do sistema (`statfs`).
 /// No disco inteiro, o mapa percorre só o volume de dados; o resto entra por aqui.
-struct DiskVolumes: Sendable, Equatable {
+struct DiskVolumes: Sendable, Equatable, Codable {
     var name: String
     /// Volume do macOS, selado e só de leitura: nada ali se apaga.
     var system: Int64
@@ -480,6 +509,18 @@ struct DiskMapPlan: Sendable {
 
     static let cloudFolders: Set<String> = ["CloudStorage", "Mobile Documents"]
     static let otherAppsFolders: Set<String> = ["Containers", "Group Containers"]
+    /// Pastas da home que o macOS protege: na primeira leitura de cada app ele
+    /// mostra um pedido de permissão, e a leitura fica parada até a resposta.
+    /// Com 15 s o mapa desistia antes de a pessoa responder (o Documents "parou
+    /// de responder" no terminal e no bundle de teste novos, 2026-12-17).
+    static let protectedFolders: Set<String> = ["Desktop", "Documents", "Downloads"]
+    static let protectedStallLimit: TimeInterval = 120
+
+    /// Quanto esperar sem progresso antes de abandonar um trabalho.
+    func stallLimit(for job: Job) -> TimeInterval {
+        job.parent == .home && Self.protectedFolders.contains(job.name)
+            ? Self.protectedStallLimit : DiskMapRunner.stallLimit
+    }
 
     /// `fullDiskAccess`: com o acesso, Containers e Group Containers são medidos.
     /// `systemTemp`: pasta de temporários do usuário (/var/folders/…/T), fora da
@@ -711,7 +752,8 @@ enum DiskMapRunner {
             DispatchQueue.global(qos: .userInitiated).async {
                 defer { slots.signal(); group.leave() }
                 let (node, tally) = guarded(path: job.path, name: job.name, kind: job.kind,
-                                            floor: DiskMapBuilder.defaultFloor, progress: progress)
+                                            floor: DiskMapBuilder.defaultFloor, progress: progress,
+                                            stallLimit: plan.stallLimit(for: job))
                 onJob(i, node, tally)
             }
         }
@@ -764,30 +806,55 @@ private final class MapBox: @unchecked Sendable {
 final class DiskMapper: ObservableObject {
     static let shared = DiskMapper()
 
+    // O que a tela mostra: sempre o escopo escolhido.
     @Published private(set) var root: MapNode?
+    /// O escopo na tela está sendo medido (o outro pode estar medindo em segundo plano).
     @Published private(set) var measuring = false
-    /// Itens percorridos até agora (progresso).
+    /// Itens percorridos até agora na medição do escopo na tela.
     @Published private(set) var entries = 0
+    /// Quando o mapa na tela foi medido (nil enquanto não há medição completa).
     @Published private(set) var measuredAt: Date?
     @Published private(set) var tally = MapTally()
     /// Pastas sendo medidas de novo com mais detalhe.
     @Published private(set) var refining: Set<String> = []
     /// Muda a cada troca da árvore: chave barata para recalcular o desenho.
     @Published private(set) var revision = 0
-    /// Sua pasta (home) ou o disco inteiro.
-    @Published private(set) var scope = DiskMapPlan.Scope.home
+    /// Sua pasta (home) ou o disco inteiro. Lembrado entre aberturas do app.
+    @Published private(set) var scope: DiskMapPlan.Scope
     /// Tamanho dos volumes no disco inteiro (nil na home).
     @Published private(set) var volumes: DiskVolumes?
+    /// Lendo do disco a última medição (só na primeira vez que a aba abre).
+    @Published private(set) var opening = false
 
+    /// Uma medição em andamento. Cada escopo tem a sua, e trocar de escopo ou de
+    /// aba não cancela: antes, trocar no meio cancelava o disco inteiro e voltar
+    /// começava do zero (visto pelo Carlos em 2026-12-17).
+    private struct Run {
+        let gen: Int
+        let progress: MapProgress
+        let started: Date
+        let trigger: String
+        var plan: DiskMapPlan?
+        var done: [Int: MapNode] = [:]
+        var jobsTally = MapTally()
+    }
+    private var runs: [DiskMapPlan.Scope: Run] = [:]
+    /// Última medição completa de cada escopo (também salva em disco).
+    private var results: [DiskMapPlan.Scope: MapSnapshot] = [:]
+    /// Árvore parcial da primeira medição de um escopo (sem resultado anterior).
+    private var partial: [DiskMapPlan.Scope: MapNode] = [:]
     private var generation = 0
-    private var progress: MapProgress?
     private var ticker: Timer?
-    private var plan: DiskMapPlan?
-    private var done: [Int: MapNode] = [:]
-    private var jobsTally = MapTally()
-    private var started = Date()
-    /// Última medição completa de cada escopo: trocar de escopo e voltar não mede de novo.
-    private var saved: [DiskMapPlan.Scope: (root: MapNode, tally: MapTally, at: Date?, volumes: DiskVolumes?)] = [:]
+    private var loaded = false
+
+    /// Medição salva mais velha que isso é refeita sozinha ao abrir o mapa, com a
+    /// antiga na tela até a nova terminar.
+    static let autoRefreshAge: TimeInterval = 86_400
+    static let scopeKey = "mapScope"
+
+    init() {
+        scope = DiskMapPlan.Scope(rawValue: UserDefaults.standard.string(forKey: Self.scopeKey) ?? "") ?? .home
+    }
 
     /// Sem Acesso Total ao Disco o macOS esconde ~/Library/Safari (mesmo teste
     /// do analytics): é o sinal de que dá para abrir Containers sem pedido.
@@ -809,89 +876,165 @@ final class DiskMapper: ObservableObject {
     /// /tmp, compartilhado entre usuários (o que é de outro fica ilegível e conta).
     nonisolated static let sharedTemp = "/private/tmp"
 
+    /// A aba do mapa abriu: mostra o que já foi medido (lido do disco na primeira
+    /// vez) e só mede se não houver nada, ou se a medição salva tiver mais de um dia.
+    func appear() {
+        guard loaded else {
+            loaded = true
+            opening = true
+            DispatchQueue.global(qos: .userInitiated).async {
+                let stored = MapStore.loadAll()
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        // Medição que terminou enquanto lia o disco é mais nova: fica.
+                        for (s, snap) in stored where self.results[s] == nil { self.results[s] = snap }
+                        self.opening = false
+                        self.publish()
+                        self.measureIfNeeded()
+                    }
+                }
+            }
+            return
+        }
+        publish()
+        measureIfNeeded()
+    }
+
+    private func measureIfNeeded() {
+        guard runs[scope] == nil else { return }
+        if let r = results[scope] {
+            if Date().timeIntervalSince(r.at) > Self.autoRefreshAge { start(scope, trigger: "auto") }
+        } else if partial[scope] == nil {
+            start(scope, trigger: "first")
+        }
+    }
+
+    /// "Medir de novo": o mapa atual fica na tela até o novo terminar.
     func measure() {
-        guard !measuring else { return }
+        guard runs[scope] == nil else { return }
+        start(scope, trigger: results[scope] == nil ? "first" : "manual")
+    }
+
+    /// Troca entre a home e o disco inteiro. A medição em andamento continua em
+    /// segundo plano; a do outro escopo aparece na hora, ou começa se não houver.
+    func setScope(_ new: DiskMapPlan.Scope) {
+        guard new != scope else { return }
+        scope = new
+        UserDefaults.standard.set(new.rawValue, forKey: Self.scopeKey)
+        publish()
+        if loaded { measureIfNeeded() }
+    }
+
+    /// "Parar": só a medição do escopo na tela. O que já foi medido fica na tela.
+    func cancel() {
+        guard let run = runs[scope] else { return }
+        run.progress.cancel()
+        runs[scope] = nil
+        stopTickerIfIdle()
+        publish()
+    }
+
+    private func start(_ s: DiskMapPlan.Scope, trigger: String) {
         generation += 1
         let gen = generation
         let progress = MapProgress()
-        self.progress = progress
-        measuring = true
-        entries = 0
-        done = [:]
-        jobsTally = MapTally()
-        started = Date()
+        runs[s] = Run(gen: gen, progress: progress, started: Date(), trigger: trigger)
         let home = NSHomeDirectory()
         let fda = Self.fullDiskAccess
         let temp = Self.systemTemp
         let shared = Self.sharedTemp
-        let scope = self.scope
-        ticker?.invalidate()
-        ticker = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.entries = progress.entries }
-        }
+        startTicker()
+        publish()
         // O dono é único (`shared`) e vive o app inteiro: capturar forte é seguro.
         DispatchQueue.global(qos: .userInitiated).async {
-            let plan = scope == .disk
+            let plan = s == .disk
                 ? DiskMapPlan.makeDisk(home: home, fullDiskAccess: fda, volumes: DiskVolumes.current())
                 : DiskMapPlan.make(home: home, fullDiskAccess: fda, systemTemp: temp, sharedTemp: shared)
             // Fila principal (FIFO): o começo, cada parte e o fim chegam em ordem.
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.begin(plan, gen: gen) }
+                MainActor.assumeIsolated { self.begin(s, plan, gen: gen) }
             }
             DiskMapRunner.run(plan, progress: progress) { i, node, tally in
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { self.jobFinished(i, node, tally, gen: gen) }
+                    MainActor.assumeIsolated { self.jobFinished(s, i, node, tally, gen: gen) }
                 }
             }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.finish(gen: gen) }
+                MainActor.assumeIsolated { self.finish(s, gen: gen) }
             }
         }
     }
 
-    /// Troca entre a home e o disco inteiro. Medição em andamento é cancelada;
-    /// a última medição completa do outro escopo volta na hora.
-    func setScope(_ new: DiskMapPlan.Scope) {
-        guard new != scope else { return }
-        if measuring {
-            cancel()
-        } else if let root, measuredAt != nil {
-            saved[scope] = (root, tally, measuredAt, volumes)
-        }
-        scope = new
-        if let s = saved[new] {
-            root = s.root
-            tally = s.tally
-            measuredAt = s.at
-            volumes = s.volumes
-            revision += 1
-        } else {
-            root = nil
-            tally = MapTally()
-            measuredAt = nil
-            volumes = nil
-            revision += 1
-            measure()
+    private func begin(_ s: DiskMapPlan.Scope, _ plan: DiskMapPlan, gen: Int) {
+        guard runs[s]?.gen == gen else { return }
+        runs[s]?.plan = plan
+        if results[s] == nil { partial[s] = plan.assemble([:]) }
+        if s == scope { publish() }
+    }
+
+    private func jobFinished(_ s: DiskMapPlan.Scope, _ i: Int, _ node: MapNode, _ t: MapTally, gen: Int) {
+        guard runs[s]?.gen == gen, let plan = runs[s]?.plan else { return }
+        runs[s]?.done[i] = node
+        runs[s]?.jobsTally.add(t)
+        // Com um mapa anterior na tela, a nova medição só aparece no fim.
+        guard results[s] == nil, let done = runs[s]?.done else { return }
+        partial[s] = plan.assemble(done)
+        if s == scope { publish() }
+    }
+
+    private func finish(_ s: DiskMapPlan.Scope, gen: Int) {
+        guard let run = runs[s], run.gen == gen, let plan = run.plan else { return }
+        var total = plan.tally
+        total.add(run.jobsTally)
+        let tree = plan.assemble(run.done, finished: true)
+        let snap = MapSnapshot(root: tree, tally: total, at: Date(), volumes: plan.volumes)
+        results[s] = snap
+        partial[s] = nil
+        runs[s] = nil
+        stopTickerIfIdle()
+        if s == scope { publish() }
+        DispatchQueue.global(qos: .utility).async { MapStore.save(snap, scope: s) }
+        Analytics.mapMeasured(MapReport(scope: s, seconds: Date().timeIntervalSince(run.started),
+                                        tally: total, root: tree, home: plan.home, trigger: run.trigger))
+    }
+
+    /// Copia para as propriedades publicadas o estado do escopo na tela.
+    private func publish() {
+        let r = results[scope]
+        root = r?.root ?? partial[scope]
+        measuredAt = r?.at
+        tally = r?.tally ?? MapTally()
+        volumes = r?.volumes ?? runs[scope]?.plan?.volumes
+        measuring = runs[scope] != nil
+        entries = runs[scope]?.progress.entries ?? 0
+        revision += 1
+    }
+
+    private func startTicker() {
+        guard ticker == nil else { return }
+        ticker = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let run = self.runs[self.scope] else { return }
+                self.entries = run.progress.entries
+            }
         }
     }
 
-    func cancel() {
-        guard measuring else { return }
-        progress?.cancel()
-        generation += 1
-        measuring = false
+    private func stopTickerIfIdle() {
+        guard runs.isEmpty else { return }
         ticker?.invalidate()
+        ticker = nil
     }
 
     /// Ao entrar numa pasta pequena cujo detalhe ficou abaixo do piso da home,
     /// mede só ela de novo com piso proporcional. Pasta grande já tem detalhe.
     func refine(_ node: MapNode) {
         let floor = Self.refinedFloor(node.bytes)
-        guard !measuring, node.isDirectory, node.status == .measured, node.bytes > 0,
-              node.otherBytes > node.bytes / 10, node.floor > floor,
+        let s = scope
+        guard runs[s] == nil, let measuredAt = results[s]?.at, node.isDirectory, node.status == .measured,
+              node.bytes > 0, node.otherBytes > node.bytes / 10, node.floor > floor,
               !refining.contains(node.path) else { return }
         refining.insert(node.path)
-        let gen = generation
         let (path, name, kind) = (node.path, node.name, node.kind)
         DispatchQueue.global(qos: .userInitiated).async {
             let (fresh, tally) = DiskMapRunner.guarded(path: path, name: name, kind: kind,
@@ -899,10 +1042,11 @@ final class DiskMapper: ObservableObject {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.refining.remove(path)
-                    guard gen == self.generation, !tally.interrupted, fresh.status == .measured,
-                          var root = self.root, root.replace(path, with: fresh) else { return }
-                    self.root = root
-                    self.revision += 1
+                    // Só no mesmo mapa em que foi pedido (não num medido depois).
+                    guard self.results[s]?.at == measuredAt, !tally.interrupted, fresh.status == .measured,
+                          var snap = self.results[s], snap.root.replace(path, with: fresh) else { return }
+                    self.results[s] = snap
+                    if s == self.scope { self.publish() }
                 }
             }
         }
@@ -911,36 +1055,58 @@ final class DiskMapper: ObservableObject {
     /// Piso para medir de novo uma pasta: ~1/4000 do tamanho dela (uma fatia de
     /// 0,1° já é invisível), nunca abaixo de um bloco.
     nonisolated static func refinedFloor(_ bytes: Int64) -> Int64 { max(4096, bytes / 4000) }
+}
 
-    private func begin(_ plan: DiskMapPlan, gen: Int) {
-        guard gen == generation else { return }
-        self.plan = plan
-        volumes = plan.volumes
-        root = plan.assemble(done)
-        revision += 1
+/// Uma medição completa, como fica salva em disco.
+struct MapSnapshot: Codable, Sendable {
+    var root: MapNode
+    let tally: MapTally
+    let at: Date
+    let volumes: DiskVolumes?
+}
+
+/// Última medição de cada escopo em ~/Library/Caches/<id do app>: ao abrir o app,
+/// o mapa aparece na hora em vez de medir de novo. Só fica no Mac (é a lista das
+/// pastas e o tamanho delas, como o próprio mapa mostra).
+enum MapStore {
+    /// Versão do formato: arquivo de outra versão é ignorado e o mapa mede de novo.
+    static let version = 1
+
+    private struct File: Codable {
+        let version: Int
+        let snapshot: MapSnapshot
     }
 
-    private func jobFinished(_ i: Int, _ node: MapNode, _ t: MapTally, gen: Int) {
-        guard gen == generation, let plan else { return }
-        done[i] = node
-        jobsTally.add(t)
-        root = plan.assemble(done)
-        revision += 1
+    static var defaultDirectory: URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory() + "/Library/Caches")
+        return caches.appendingPathComponent(Bundle.main.bundleIdentifier ?? "app.harbofly")
     }
 
-    private func finish(gen: Int) {
-        guard gen == generation, let plan else { return }
-        root = plan.assemble(done, finished: true)
-        revision += 1
-        var total = plan.tally
-        total.add(jobsTally)
-        tally = total
-        entries = progress?.entries ?? entries
-        measuring = false
-        measuredAt = Date()
-        ticker?.invalidate()
-        let secs = Date().timeIntervalSince(started)
-        let bucket = secs < 15 ? "lt15s" : secs < 30 ? "lt30s" : secs < 60 ? "lt60s" : secs < 120 ? "lt120s" : "gte120s"
-        Analytics.uiChanged(kind: "map_measured", value: bucket, method: plan.scope.rawValue)
+    static func url(_ scope: DiskMapPlan.Scope, in dir: URL) -> URL {
+        dir.appendingPathComponent("map-\(scope.rawValue).lzfse")
+    }
+
+    /// Comprimido (LZFSE): o JSON puro dava 21 MB no disco inteiro e 16 MB na
+    /// home, gravados a cada medição (medido em 2026-12-17).
+    static func save(_ snap: MapSnapshot, scope: DiskMapPlan.Scope, in dir: URL = defaultDirectory) {
+        guard let json = try? JSONEncoder().encode(File(version: version, snapshot: snap)),
+              let packed = try? (json as NSData).compressed(using: .lzfse) else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? (packed as Data).write(to: url(scope, in: dir), options: .atomic)
+    }
+
+    static func load(_ scope: DiskMapPlan.Scope, in dir: URL = defaultDirectory) -> MapSnapshot? {
+        guard let packed = try? Data(contentsOf: url(scope, in: dir)),
+              let json = try? (packed as NSData).decompressed(using: .lzfse),
+              let file = try? JSONDecoder().decode(File.self, from: json as Data), file.version == version
+        else { return nil }
+        return file.snapshot
+    }
+
+    static func loadAll(in dir: URL = defaultDirectory) -> [DiskMapPlan.Scope: MapSnapshot] {
+        var out: [DiskMapPlan.Scope: MapSnapshot] = [:]
+        for s in [DiskMapPlan.Scope.home, .disk] { out[s] = load(s, in: dir) }
+        return out
     }
 }

@@ -246,9 +246,15 @@ enum CLI {
             print("(dry-run — pass --apply to move duplicates to the Trash; the keeper stays.)")
             return 0
         }
-        var freed: Int64 = 0, n = 0
+        var freed: Int64 = 0, n = 0, kept = 0
         for g in groups {
+            guard let keeper = g.files.first(where: { $0.isKeeper }) else { kept += g.removable.count; continue }
             for f in g.removable {
+                // Mesma conferência do app: original ainda lá e conteúdo ainda igual.
+                if DuplicateScanner.recheck(copy: f.url, keeper: keeper.url, expectedSize: f.size) != nil {
+                    kept += 1
+                    continue
+                }
                 let ok = permanent
                     ? (try? FileManager.default.removeItem(at: f.url)) != nil
                     : (try? FileManager.default.trashItem(at: f.url, resultingItemURL: nil)) != nil
@@ -259,6 +265,9 @@ enum CLI {
         print(permanent
               ? "Deleted \(n) file(s), freed \(fmt(freed))."
               : "Moved \(n) file(s) to the Trash, freed \(fmt(freed)) (recoverable).")
+        if kept > 0 {
+            print("Kept \(kept) file(s): the original is gone, a file changed, or it lives only in iCloud.")
+        }
         return 0
     }
 

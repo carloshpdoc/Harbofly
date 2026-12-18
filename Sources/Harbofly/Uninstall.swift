@@ -15,7 +15,9 @@ struct InstalledApp: Identifiable {
     let appBytes: Int64
     /// Rastros que existem no disco (fora o bundle).
     let leftovers: [URL]
-    let leftoverBytes: Int64
+    /// Espaço de cada rastro, na mesma ordem de `leftovers`.
+    let leftoverSizes: [Int64]
+    var leftoverBytes: Int64 { leftoverSizes.reduce(0, +) }
     /// Última vez que o app foi aberto (kMDItemLastUsedDate do Spotlight). nil se
     /// nunca aberto ou Spotlight sem o dado — a UI mostra "—" nesses casos.
     let lastUsed: Date?
@@ -24,6 +26,18 @@ struct InstalledApp: Identifiable {
     /// Categoria do Info.plist (LSApplicationCategoryType) — "Developer Tools"…
     let category: String
     var totalBytes: Int64 { appBytes + leftoverBytes }
+    /// Pastas da Library que guardam dados do app; o resto é cache e preferência.
+    static let dataFolders: Set<String> = ["Application Support", "Containers", "Group Containers",
+                                           "Application Scripts"]
+    /// Parte dos rastros que são dados do app (o painel separa de caches).
+    var leftoverDataBytes: Int64 {
+        zip(leftovers, leftoverSizes).reduce(Int64(0)) { sum, pair in
+            let parts = pair.0.pathComponents
+            guard let lib = parts.firstIndex(of: "Library"), lib + 1 < parts.count,
+                  Self.dataFolders.contains(parts[lib + 1]) else { return sum }
+            return sum + pair.1
+        }
+    }
     /// Tudo que vai pra Lixeira ao desinstalar: bundle + rastros.
     var allPaths: [URL] { [appURL] + leftovers }
 }
@@ -100,11 +114,11 @@ final class AppUninstaller: ObservableObject {
                 let name = (app as NSString).deletingPathExtension
                 let leftovers = leftoverPaths(bundleID: bundleID, name: name)
                 let appBytes = size(of: appURL)
-                let leftoverBytes = leftovers.reduce(Int64(0)) { $0 + size(of: $1) }
+                let leftoverSizes = leftovers.map { size(of: $0) }
                 let category = categoryLabel(d["LSApplicationCategoryType"] as? String)
                 out.append(InstalledApp(name: name, bundleID: bundleID, appURL: appURL,
                                         appBytes: appBytes, leftovers: leftovers,
-                                        leftoverBytes: leftoverBytes,
+                                        leftoverSizes: leftoverSizes,
                                         lastUsed: lastUsedDate(appURL, exe: d["CFBundleExecutable"] as? String),
                                         vendor: vendor(from: bundleID),
                                         category: category))

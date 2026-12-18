@@ -278,7 +278,7 @@ struct DiskMapView: View {
             } else {
                 VStack(spacing: 8) {
                     ProgressView()
-                    Text(L10n.mapMeasuring(items: mapper.entries.formatted(), size: fmt(0)))
+                    Text(mapper.opening ? L10n.mapOpening : L10n.mapMeasuring(items: mapper.entries.formatted(), size: fmt(0)))
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, minHeight: 200)
@@ -286,7 +286,7 @@ struct DiskMapView: View {
             Text(L10n.mapReadOnlyNote).font(.caption2).foregroundStyle(.secondary)
         }
         .onAppear {
-            if mapper.root == nil && !mapper.measuring { mapper.measure() }
+            mapper.appear()
             relayout()
         }
         .onChange(of: layoutKey) { _, _ in relayout() }
@@ -322,7 +322,7 @@ struct DiskMapView: View {
         HStack(spacing: 8) {
             Picker("", selection: Binding(get: { mapper.scope }, set: { s in
                 mapper.setScope(s)
-                Analytics.uiChanged(kind: "map_scope", value: s.rawValue)
+                Analytics.mapAction("scope", scope: s)
             })) {
                 Text(L10n.mapScopeHome).tag(DiskMapPlan.Scope.home)
                 Text(L10n.mapScopeDisk).tag(DiskMapPlan.Scope.disk)
@@ -332,7 +332,10 @@ struct DiskMapView: View {
             .fixedSize()
             if mapper.measuring {
                 ProgressView().controlSize(.small)
-                Text(L10n.mapMeasuring(items: mapper.entries.formatted(), size: fmt(mapper.root?.bytes ?? 0)))
+                // Com um mapa anterior na tela, ele fica até o novo terminar.
+                Text(mapper.measuredAt != nil
+                     ? L10n.mapUpdating(items: mapper.entries.formatted())
+                     : L10n.mapMeasuring(items: mapper.entries.formatted(), size: fmt(mapper.root?.bytes ?? 0)))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 Button(L10n.mapStop) { mapper.cancel() }.controlSize(.small)
@@ -354,7 +357,7 @@ struct DiskMapView: View {
                     focus = nil
                     selected = nil
                     mapper.measure()
-                    Analytics.uiChanged(kind: "map", value: "remeasure")
+                    Analytics.mapAction("remeasure", scope: mapper.scope)
                 } label: { Label(L10n.mapRemeasure, systemImage: "arrow.clockwise") }
                 .controlSize(.small)
             }
@@ -430,7 +433,7 @@ struct DiskMapView: View {
                 if let n = center.find(s.path), n.isDirectory, n.status == .measured {
                     go(to: n.path)
                 } else {
-                    selected = s.path
+                    select(s.path, in: center)
                 }
             default: break
             }
@@ -474,7 +477,7 @@ struct DiskMapView: View {
                     if let q = cleanerQuery(node) {
                         Button(L10n.mapShowInCleaner) {
                             showInCleaner(q)
-                            Analytics.uiChanged(kind: "map", value: "cleaner")
+                            Analytics.mapAction("cleaner", scope: mapper.scope)
                         }
                         .buttonStyle(.link).font(.caption)
                     }
@@ -534,7 +537,7 @@ struct DiskMapView: View {
                         if inside { hovered = .row(n.path) } else if hovered == .row(n.path) { hovered = nil }
                     }
                     .onTapGesture {
-                        if n.isDirectory && n.status == .measured { go(to: n.path) } else { selected = n.path }
+                        if n.isDirectory && n.status == .measured { go(to: n.path) } else { select(n.path, in: center) }
                     }
                 }
                 let listed = kids.reduce(Int64(0)) { $0 + $1.bytes }
@@ -603,7 +606,36 @@ struct DiskMapView: View {
         focus = path
         selected = nil
         hovered = nil
-        if let path, let n = mapper.root?.find(path) { mapper.refine(n) }
+        if let path, let root = mapper.root, let n = root.find(path) {
+            mapper.refine(n)
+            Analytics.mapAction("drill", scope: mapper.scope, depth: depth(of: path, in: root))
+        }
+    }
+
+    /// Item que não abre (arquivo ou fatia de volume): fica em destaque no detalhe.
+    private func select(_ path: String, in center: MapNode) {
+        selected = path
+        guard let n = center.find(path), n.isVolumeSlice else { return }
+        let type: String
+        switch n.kind {
+        case .systemVolume: type = "system"
+        case .swapVolume: type = "swap"
+        case .otherVolumes: type = "volumes"
+        default: type = "unread"
+        }
+        Analytics.mapAction("slice", scope: mapper.scope, type: type)
+    }
+
+    /// Quantos níveis abaixo da raiz está a pasta (1 = filho direto).
+    private func depth(of path: String, in root: MapNode) -> Int {
+        var cur = root
+        var d = 0
+        while cur.path != path,
+              let next = cur.children.first(where: { $0.isDirectory && (path == $0.path || path.hasPrefix($0.path + "/")) }) {
+            cur = next
+            d += 1
+        }
+        return d
     }
 
     private func goUp(_ center: MapNode) {
@@ -614,7 +646,7 @@ struct DiskMapView: View {
 
     private func reveal(_ path: String) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-        Analytics.uiChanged(kind: "map", value: "finder")
+        Analytics.mapAction("finder", scope: mapper.scope)
     }
 
     // MARK: textos

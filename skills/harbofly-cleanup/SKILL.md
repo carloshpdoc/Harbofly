@@ -104,7 +104,9 @@ harbofly scan  [--json]                 list caches/artifacts w/ size + risk tie
 harbofly clean [--dry-run]              move all 🟢 safe items to the Trash
                [--stale-only]           …only from projects idle 90+ days
 harbofly dups  [folders...]             find duplicate files by content (SHA-256
-               [--apply]                + byte-verify); --apply trashes non-keepers
+               [--apply]                + byte-verify); --apply trashes non-keepers,
+                                        each one only after re-checking that the keeper
+                                        still exists and still matches ("Kept N")
                [--permanent]            delete instead of Trash (destructive)
                [--json]                 no folders = Downloads/Documents/Desktop/Pictures
 harbofly volumes [--json]               list mounted disks (size, free, fs, flags)

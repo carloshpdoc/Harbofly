@@ -389,6 +389,30 @@ enum Analytics {
 
     /// Uma mudança na lista. `kind`: "collapse" | "expand" | "reorder" | "sort" |
     /// "wt_reminder" | "idle_days". `method` só pro reorder: "drag" | "menu".
+    /// Fim de uma medição do mapa: escopo, quanto levou, se a conta fechou e o
+    /// que ficou de fora (por motivo e, nas pastas travadas, qual pasta padrão).
+    static func mapMeasured(_ r: MapReport) {
+        guard enabled else { return }
+        signal("map_measured", parameters: r.parameters, metrics: r.metrics, floatValue: r.gb)
+    }
+
+    /// Uso do mapa: entrar numa pasta (profundidade), Finder, limpeza, medir de
+    /// novo, trocar de escopo e abrir uma fatia de volume (qual).
+    static func mapAction(_ action: String, scope: DiskMapPlan.Scope, type: String? = nil, depth: Int? = nil) {
+        guard enabled else { return }
+        var params = ["action": action, "scope": scope.rawValue]
+        if let type { params["type"] = type }
+        if let depth { params["mode"] = depth >= 3 ? "3plus" : String(depth) }
+        signal("map_action", parameters: params)
+    }
+
+    /// Uso dos painéis laterais (Apps, Duplicatas, Em execução): ver o detalhe de
+    /// um item e as ações que só existem ali (clone, abrir Discos).
+    static func panelAction(_ pane: String, _ action: String) {
+        guard enabled else { return }
+        signal("panel_action", parameters: ["name": pane, "action": action])
+    }
+
     static func uiChanged(kind: String, value: String, method: String? = nil) {
         guard enabled else { return }
         var params = ["kind": kind, "choice": value]
@@ -680,6 +704,9 @@ enum Analytics {
         props["login_item"] = p(d.bool(forKey: Prefs.loginItemOn) ? "1" : "0")
         props["notif_perm"] = p(d.string(forKey: Prefs.notifPermission) ?? "unknown")
         props["account"] = p(SessionStore.hasSession ? "1" : "0")
+        // Mesa e Documentos no iCloud: essas pastas passam pelo iCloud e podem
+        // demorar no mapa e na limpeza. Só liga/desliga, pelo atributo do sistema.
+        props["icloud_docs"] = p(MapReport.isICloudSynced(NSHomeDirectory() + "/Documents") ? "1" : "0")
         return props
     }
 
@@ -734,4 +761,80 @@ enum Analytics {
         URLSession.shared.dataTask(with: req) { _, _, _ in done.signal() }.resume()
         if waitForDelivery { _ = done.wait(timeout: .now() + 2) }
     }
+}
+
+/// O que vai no evento `map_measured`, montado sem rede para dar para testar.
+/// Só escolhas de lista e números: nenhum caminho, nome de pasta do usuário ou
+/// nome de conta sai daqui (pasta fora da lista vira "other").
+struct MapReport {
+    let scope: DiskMapPlan.Scope
+    let seconds: Double
+    let tally: MapTally
+    let root: MapNode
+    let home: String
+    /// first (sem mapa antes), manual ("Medir de novo") ou auto (mapa com mais de um dia).
+    var trigger: String? = nil
+
+    /// Pastas da home com nome padrão do macOS: dá para dizer qual travou.
+    static let homeFolders: Set<String> = [
+        "Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music", "Public", "Applications", "Library",
+    ]
+    /// Pastas do volume de dados no disco inteiro.
+    static let diskFolders: Set<String> = [
+        "Applications", "Library", "private", "opt", "usr", "System", "Volumes", "cores", "sw", "Users",
+    ]
+
+    /// Nome que pode sair no analytics para a pasta de um trabalho.
+    static func folderLabel(_ path: String, home: String) -> String {
+        if path.hasPrefix(home + "/") {
+            let first = String(path.dropFirst(home.count + 1).split(separator: "/").first ?? "")
+            return homeFolders.contains(first) ? first : "other"
+        }
+        let parts = path.split(separator: "/").map(String.init)
+        let data = DiskVolumes.dataRoot.split(separator: "/").map(String.init)
+        let rel = parts.starts(with: data) ? Array(parts.dropFirst(data.count)) : parts
+        guard let first = rel.first else { return "other" }
+        if first == "Users" { return "other_account" }
+        return diskFolders.contains(first) ? first : "other"
+    }
+
+    /// Pasta sincronizada pelo iCloud (Mesa e Documentos): tem o atributo do
+    /// provedor de arquivos do sistema.
+    static func isICloudSynced(_ path: String) -> Bool {
+        getxattr(path, "com.apple.file-provider-domain-id", nil, 0, 0, XATTR_NOFOLLOW) > 0
+    }
+
+    var skipped: [MapNode] { root.skipped() }
+
+    var parameters: [String: String] {
+        var p: [String: String] = ["scope": scope.rawValue]
+        if let trigger { p["trigger"] = trigger }
+        let stalled = skipped.filter { $0.status == .skipped(.stalled) }
+        p["state"] = tally.countCloses && !tally.interrupted && stalled.isEmpty ? "ok" : "incomplete"
+        let reasons = Set(skipped.compactMap { n -> String? in
+            if case .skipped(let why) = n.status { return why.rawValue }
+            return nil
+        })
+        if !reasons.isEmpty { p["reason"] = reasons.sorted().joined(separator: ",") }
+        let labels = Set(stalled.map { Self.folderLabel($0.path, home: home) })
+        if !labels.isEmpty { p["list"] = labels.sorted().joined(separator: ",") }
+        p["mode"] = seconds < 15 ? "lt15s" : seconds < 30 ? "lt30s" : seconds < 60 ? "lt60s"
+            : seconds < 120 ? "lt120s" : "gte120s"
+        return p
+    }
+
+    var gb: Double { Self.gb(root.bytes) }
+
+    var metrics: [String: Double] {
+        let unread = root.children.first { $0.kind == .unmeasured }?.bytes ?? 0
+        return [
+            "seconds": seconds.rounded(),
+            "item_count": Double(tally.enumerated),
+            "count": Double(tally.unreadable),
+            "gb_unread": Self.gb(unread),
+            "gb_clones": Self.gb(tally.cloneSharedBytes),
+        ]
+    }
+
+    private static func gb(_ bytes: Int64) -> Double { (Double(bytes) / 1e8).rounded() / 10 }
 }

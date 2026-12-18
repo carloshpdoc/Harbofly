@@ -14,6 +14,15 @@ struct DevProcessesView: View {
     @State private var confirmAll = false
     /// Itens com a lista de processos filhos aberta.
     @State private var expanded = Set<String>()
+    /// Item em destaque no painel: o último clicado; sem clique, o que mais usa memória.
+    @State private var focusID: String?
+
+    /// Item que já saiu da lista (encerrado) não passa o destaque para outro: o
+    /// botão ficaria no mesmo lugar, e um segundo clique encerraria o vizinho.
+    private var focused: DevProcesses.Item? {
+        if let focusID { return manager.items.first { $0.id == focusID } }
+        return manager.items.max { $0.footprint < $1.footprint }
+    }
 
     private var safe: [DevProcesses.Item] { manager.items.filter { $0.tier == .safe } }
     private var caution: [DevProcesses.Item] { manager.items.filter { $0.tier == .caution } }
@@ -22,6 +31,28 @@ struct DevProcessesView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(L10n.procIntro).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            ListWithInspector {
+                processList
+            } inspector: {
+                processPanel
+            }
+        }
+        .onAppear {
+            Analytics.featureUsed("dev_processes")
+            manager.scan()
+        }
+        .onChange(of: confirm?.item.id) { _, id in
+            if id != nil, let c = confirm { Analytics.devProcessConfirm("shown", kind: c.item.kind, force: c.force) }
+        }
+        .onChange(of: focusID) { _, id in if id != nil { Analytics.panelAction("processes", "focus") } }
+        .overlay {
+            if let c = confirm { confirmCard(c.item, force: c.force) }
+            else if confirmAll { confirmAllCard }
+        }
+    }
+
+    private var processList: some View {
+        VStack(alignment: .leading, spacing: 10) {
             if manager.scanning && !manager.scannedOnce {
                 VStack(spacing: 10) { Spacer(); ProgressView()
                     Text(L10n.scanning).font(.caption).foregroundStyle(.secondary); Spacer() }
@@ -56,16 +87,89 @@ struct DevProcessesView: View {
                 }
             }
         }
-        .onAppear {
-            Analytics.featureUsed("dev_processes")
-            manager.scan()
+    }
+
+    /// Painel: quem é o processo, quanto ele e os filhos usam, e o botão de
+    /// encerrar com as mesmas regras da linha (cautela pede confirmação).
+    @ViewBuilder
+    private var processPanel: some View {
+        if let item = focused {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: icon(item.kind)).foregroundStyle(.secondary)
+                    Text(item.title).font(.headline).lineLimit(2)
+                }
+                let sub = [item.project, item.ageSeconds >= 3_600 ? L10n.procAge(ageText(item.ageSeconds)) : nil]
+                    .compactMap { $0 }
+                if !sub.isEmpty {
+                    Text(sub.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                }
+                if item.footprint > 0 {
+                    Text(fmt(item.footprint)).font(.title3.bold().monospacedDigit())
+                    if item.processCount > 1 {
+                        Text(L10n.procOwnPlusChildren(own: fmt(item.ownFootprint),
+                                                      children: fmt(max(0, item.footprint - item.ownFootprint))))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if !item.members.isEmpty {
+                    Divider()
+                    // Os maiores grupos e o resto numa linha: com 56 filhos a lista
+                    // empurrava a dica e o botão para fora da tela (2026-12-17).
+                    let top = Array(item.members.prefix(Self.panelGroups))
+                    let rest = item.members.dropFirst(Self.panelGroups)
+                    ForEach(top) { m in memberRow(m.count, m.title, m.footprint) }
+                    if !rest.isEmpty {
+                        memberRow(rest.reduce(0) { $0 + $1.count }, L10n.procOtherChildren,
+                                  rest.reduce(Int64(0)) { $0 + $1.footprint })
+                    }
+                }
+                if item.kind == .agentSession && item.processCount > 1 {
+                    Text(L10n.procAgentTip).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                stopButton(item).frame(maxWidth: .infinity)
+            }
+            .inspectorCard()
+        } else if !manager.items.isEmpty {
+            Text(L10n.procPanelHint).font(.callout).foregroundStyle(.secondary)
         }
-        .onChange(of: confirm?.item.id) { _, id in
-            if id != nil, let c = confirm { Analytics.devProcessConfirm("shown", kind: c.item.kind, force: c.force) }
+    }
+
+    /// Grupos de processos filhos mostrados no painel antes de juntar o resto.
+    static let panelGroups = 6
+
+    private func memberRow(_ count: Int, _ title: String, _ footprint: Int64) -> some View {
+        HStack(spacing: 6) {
+            Text("\(count)×").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .frame(width: 26, alignment: .trailing)
+            Text(title).font(.caption).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 6)
+            if footprint > 0 {
+                Text(fmt(footprint)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
         }
-        .overlay {
-            if let c = confirm { confirmCard(c.item, force: c.force) }
-            else if confirmAll { confirmAllCard }
+    }
+
+    /// O mesmo botão da linha: seguro encerra direto, cautela confirma, teimoso força.
+    @ViewBuilder
+    private func stopButton(_ item: DevProcesses.Item) -> some View {
+        if manager.stopping.contains(item.id) {
+            ProgressView().controlSize(.small)
+        } else if manager.stubborn.contains(item.id) {
+            Button {
+                focusID = item.id
+                confirm = (item, true)
+            } label: { Text(L10n.procForce).frame(maxWidth: .infinity) }
+                .tint(.red)
+        } else {
+            Button {
+                focusID = item.id
+                if item.tier == .safe { manager.stop(item) } else { confirm = (item, false) }
+            } label: {
+                Text(item.kind == .simulator ? L10n.procShutdown : L10n.procStop).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent).tint(item.tier == .safe ? .green : .orange)
         }
     }
 
@@ -110,7 +214,10 @@ struct DevProcessesView: View {
             }
         }
         .padding(8)
-        .background(Color.gray.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .background(focused?.id == item.id ? Color.accentColor.opacity(0.12) : Color.gray.opacity(0.06),
+                    in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(Rectangle())
+        .onTapGesture { focusID = item.id }
     }
 
     /// "▸ 29 processos filhos · 2,3 GB": abre a lista dos filhos agrupados por

@@ -123,6 +123,8 @@ final class DuplicateScanner: ObservableObject {
     @Published var justFinished = false
     /// Resultado da última troca por clone: (clonados, não trocados, bytes medidos).
     @Published var lastCloneSummary: (cloned: Int, notCloned: Int, freed: Int64)? = nil
+    /// Cópias que a última remoção deixou no lugar (original sumiu ou algo mudou).
+    @Published var lastDeleteKept = 0
 
     var totalReclaimable: Int64 { groups.reduce(0) { $0 + $1.reclaimable } }
 
@@ -145,6 +147,7 @@ final class DuplicateScanner: ObservableObject {
         scanning = true
         groups = []
         lastCloneSummary = nil
+        lastDeleteKept = 0
         let startedAt = Date()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -162,9 +165,42 @@ final class DuplicateScanner: ObservableObject {
         }
     }
 
-    /// Move os arquivos (nunca keepers) pra Lixeira (ou apaga de vez). Dissolve
-    /// grupos que ficarem com < 2 arquivos.
+    /// Por que uma cópia não pode sair agora (nil = pode).
+    enum DeleteBlock: String { case noOriginal, originalMissing, cloudOnly, changed }
+
+    /// Confere tudo de novo logo antes de remover uma cópia. A busca pode ser de
+    /// dias atrás (o scanner vive enquanto o app está aberto): o original pode ter
+    /// sido apagado ou movido, e a cópia, editada. Sem isso, apagar o original no
+    /// Finder e depois confirmar levava a última cópia (revisão de segurança,
+    /// 2026-12-17). O clone já conferia; agora a remoção confere igual.
+    static func recheck(copy: URL, keeper: URL, expectedSize: Int64) -> DeleteBlock? {
+        func info(_ url: URL) -> stat? {
+            var st = stat()
+            return lstat(url.path, &st) == 0 ? st : nil
+        }
+        guard let k = info(keeper), k.st_mode & S_IFMT == S_IFREG, Int64(k.st_size) == expectedSize
+        else { return .originalMissing }
+        guard let c = info(copy), c.st_mode & S_IFMT == S_IFREG, Int64(c.st_size) == expectedSize
+        else { return .changed }
+        // Só na nuvem: conferir faria baixar. Sem conferir, não apaga.
+        if NoCloudDownloads.isCloudOnly(k) || NoCloudDownloads.isCloudOnly(c) { return .cloudOnly }
+        return APFSClone.bytesEqual(keeper, copy) ? nil : .changed
+    }
+
+    /// Original de cada cópia, pelo grupo em que ela está.
+    private func keeperOf() -> [UUID: URL] {
+        var out: [UUID: URL] = [:]
+        for g in groups {
+            guard let k = g.files.first(where: { $0.isKeeper }) else { continue }
+            for f in g.files where !f.isKeeper { out[f.id] = k.url }
+        }
+        return out
+    }
+
+    /// Move os arquivos (nunca keepers) pra Lixeira (ou apaga de vez), cada um só
+    /// depois de `recheck`. Dissolve grupos que ficarem com < 2 arquivos.
     func delete(_ files: [DuplicateFile], permanently: Bool) {
+        let keepers = keeperOf()
         let removable = files.filter { !$0.isKeeper }   // guard: keeper nunca sai
         guard !removable.isEmpty else { return }
         deleting = true
@@ -174,15 +210,28 @@ final class DuplicateScanner: ObservableObject {
             guard let self else { return }
             var freed: Int64 = 0
             var deleted = Set<UUID>()
+            var kept = 0
+            var firstBlock: DeleteBlock?
             for f in removable {
-                let ok = permanently
-                    ? (try? FileManager.default.removeItem(at: f.url)) != nil
-                    : (try? FileManager.default.trashItem(at: f.url, resultingItemURL: nil)) != nil
-                if ok { freed += f.size; deleted.insert(f.id) }
+                let block = keepers[f.id].map { Self.recheck(copy: f.url, keeper: $0, expectedSize: f.size) }
+                    ?? .noOriginal
+                if let block {
+                    kept += 1
+                    if firstBlock == nil { firstBlock = block }
+                } else {
+                    let ok = permanently
+                        ? (try? FileManager.default.removeItem(at: f.url)) != nil
+                        : (try? FileManager.default.trashItem(at: f.url, resultingItemURL: nil)) != nil
+                    if ok { freed += f.size; deleted.insert(f.id) }
+                }
                 DispatchQueue.main.async { self.deletingDone += 1 }
             }
             let freedFinal = freed
+            let keptFinal = kept
+            let blockFinal = firstBlock
             DispatchQueue.main.async {
+                self.lastDeleteKept = keptFinal
+                if let blockFinal { Analytics.failure("duplicates", reason: blockFinal.rawValue, count: keptFinal) }
                 self.groups = self.groups.compactMap { g in
                     var g = g
                     g.files.removeAll { deleted.contains($0.id) }
@@ -204,12 +253,8 @@ final class DuplicateScanner: ObservableObject {
     /// liberado é MEDIDO pelo espaço livre do volume antes/depois, não estimado
     /// — uma cópia que já era clone não libera nada, e isso aparece no número.
     func cloneReplace(_ files: [DuplicateFile]) {
-        var keeperOf: [UUID: URL] = [:]
-        for g in groups {
-            guard let k = g.files.first(where: { $0.isKeeper }) else { continue }
-            for f in g.files where !f.isKeeper { keeperOf[f.id] = k.url }
-        }
-        let jobs = files.filter { !$0.isKeeper }.compactMap { f in keeperOf[f.id].map { (f, $0) } }
+        let keepers = keeperOf()
+        let jobs = files.filter { !$0.isKeeper }.compactMap { f in keepers[f.id].map { (f, $0) } }
         guard !jobs.isEmpty else { return }
         deleting = true
         deletingDone = 0
@@ -363,18 +408,21 @@ final class DuplicateScanner: ObservableObject {
             if rv.isSymbolicLink == true || rv.isRegularFile != true { continue }
             let name = url.lastPathComponent
             if name.hasPrefix("._") || junkNames.contains(name) { continue }
-            guard let s = statOf(url.path), s.size >= minSize else { continue }
+            // Arquivo só na nuvem (Mesa e Documentos no iCloud): não ocupa o disco,
+            // e ler o começo para comparar fazia o macOS baixá-lo. Numa busca em
+            // 2026-12-17, 12 arquivos (~42 MB) do Desktop foram baixados assim.
+            guard let s = statOf(url.path), s.size >= minSize, !s.cloudOnly else { continue }
             emit(FileEntry(url: url, size: s.size, mtime: s.mtime,
                            inode: InodeKey(dev: s.dev, ino: s.ino)))
         }
     }
 
-    private func statOf(_ path: String) -> (dev: Int32, ino: UInt64, size: Int64, mtime: Date)? {
+    private func statOf(_ path: String) -> (dev: Int32, ino: UInt64, size: Int64, mtime: Date, cloudOnly: Bool)? {
         var st = stat()
         guard stat(path, &st) == 0 else { return nil }
         let mtime = Date(timeIntervalSince1970:
             Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9)
-        return (st.st_dev, st.st_ino, Int64(st.st_size), mtime)
+        return (st.st_dev, st.st_ino, Int64(st.st_size), mtime, NoCloudDownloads.isCloudOnly(st))
     }
 
     /// Ordem do keeper (menor = fica). Primeiro critério é a política: com
@@ -417,26 +465,28 @@ final class DuplicateScanner: ObservableObject {
     private func fullHash(_ url: URL) -> String? {
         guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? fh.close() }
+        return hashStream { try autoreleasepool { try fh.read(upToCount: streamChunk) } }
+    }
+
+    /// A mesma comparação que o clone usa antes de trocar a cópia.
+    private func bytesEqual(_ a: URL, _ b: URL) -> Bool { APFSClone.bytesEqual(a, b) }
+
+    /// Hash de um fluxo lido pedaço a pedaço (`nil` do leitor = fim). Erro de
+    /// leitura não tem hash: antes virava "fim do arquivo", e um arquivo só na
+    /// nuvem com o iCloud fora do ar (abre, mas a leitura falha) tinha o hash do
+    /// pedaço lido até ali.
+    func hashStream(_ next: () throws -> Data?) -> String? {
         var hasher = SHA256()
         while true {
-            let chunk = autoreleasepool { (try? fh.read(upToCount: streamChunk)) ?? Data() }
+            let chunk: Data
+            do { chunk = try next() ?? Data() } catch { return nil }
             if chunk.isEmpty { break }
             hasher.update(data: chunk)
         }
         return hex(hasher.finalize())
     }
 
-    private func bytesEqual(_ a: URL, _ b: URL) -> Bool {
-        guard let fa = try? FileHandle(forReadingFrom: a),
-              let fb = try? FileHandle(forReadingFrom: b) else { return false }
-        defer { try? fa.close(); try? fb.close() }
-        while true {
-            let da = autoreleasepool { (try? fa.read(upToCount: streamChunk)) ?? Data() }
-            let db = autoreleasepool { (try? fb.read(upToCount: streamChunk)) ?? Data() }
-            if da != db { return false }
-            if da.isEmpty { return true }
-        }
-    }
+
 
     private func hex<D: Sequence>(_ digest: D) -> String where D.Element == UInt8 {
         digest.map { String(format: "%02x", $0) }.joined()

@@ -466,6 +466,129 @@ final class DiskMapTests: XCTestCase {
         XCTAssertLessThanOrEqual(v.containerUsed, v.containerTotal)
     }
 
+    // MARK: 2.1.1: iCloud, pedido de permissão e o evento do mapa
+
+    /// A política de não baixar da nuvem é da thread, e a thread do GCD é
+    /// reaproveitada: a medição tem de devolver o valor que encontrou.
+    func testMeasureRestoresTheThreadPolicy() throws {
+        try file("p/a.bin", bytes: 10)
+        let type = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+        let before = getiopolicy_np(type, IOPOL_SCOPE_THREAD)
+        XCTAssertEqual(setiopolicy_np(type, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_ON), 0)
+        defer { if before >= 0 { setiopolicy_np(type, IOPOL_SCOPE_THREAD, before) } }
+        _ = DiskMapBuilder.measure(path: root.appendingPathComponent("p").path, progress: MapProgress())
+        XCTAssertEqual(getiopolicy_np(type, IOPOL_SCOPE_THREAD), IOPOL_MATERIALIZE_DATALESS_FILES_ON)
+    }
+
+    /// Threads do GCD partem do valor padrão (0): é esse que tem de voltar.
+    func testMeasureRestoresTheDefaultPolicy() throws {
+        try file("q/a.bin", bytes: 10)
+        let type = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+        let before = getiopolicy_np(type, IOPOL_SCOPE_THREAD)
+        defer { if before >= 0 { setiopolicy_np(type, IOPOL_SCOPE_THREAD, before) } }
+        XCTAssertEqual(setiopolicy_np(type, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT), 0)
+        _ = DiskMapBuilder.measure(path: root.appendingPathComponent("q").path, progress: MapProgress())
+        XCTAssertEqual(getiopolicy_np(type, IOPOL_SCOPE_THREAD), IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT)
+    }
+
+    /// Desktop, Documents e Downloads da home esperam o pedido de permissão do
+    /// macOS; o resto desiste no limite de sempre.
+    func testProtectedFoldersWaitLonger() throws {
+        try file("Documents/d.txt", bytes: 10)
+        try file("Projects/p.txt", bytes: 10)
+        try file("Library/Documents/x.txt", bytes: 10)
+        let plan = DiskMapPlan.make(home: root.path, fullDiskAccess: true, systemTemp: nil)
+        func limit(_ name: String, _ parent: DiskMapPlan.Parent) -> TimeInterval? {
+            plan.jobs.first { $0.name == name && $0.parent == parent }.map(plan.stallLimit(for:))
+        }
+        XCTAssertEqual(limit("Documents", .home), DiskMapPlan.protectedStallLimit)
+        XCTAssertEqual(limit("Projects", .home), DiskMapRunner.stallLimit)
+        XCTAssertEqual(limit("Documents", .library), DiskMapRunner.stallLimit, "só as pastas da home")
+    }
+
+    /// No analytics, só nomes padrão de pasta: o resto vira "other", e conta de
+    /// outra pessoa vira "other_account" (o nome dela nunca sai).
+    func testReportNamesOnlyStandardFolders() {
+        let h = "/Users/me"
+        XCTAssertEqual(MapReport.folderLabel("/Users/me/Documents", home: h), "Documents")
+        XCTAssertEqual(MapReport.folderLabel("/Users/me/Library/Caches", home: h), "Library")
+        XCTAssertEqual(MapReport.folderLabel("/Users/me/clienteX-projetos", home: h), "other")
+        XCTAssertEqual(MapReport.folderLabel("/Applications", home: h), "Applications")
+        XCTAssertEqual(MapReport.folderLabel("/System/Volumes/Data/System/Library", home: h), "System")
+        XCTAssertEqual(MapReport.folderLabel("/Users/nadja", home: h), "other_account")
+        XCTAssertEqual(MapReport.folderLabel("/algo", home: h), "other")
+    }
+
+    /// O evento diz o que ficou de fora e por quê, sem caminho nem nome pessoal.
+    func testReportSaysWhatWasLeftOutWithoutPaths() {
+        var r = MapNode(name: "me", path: "/Users/me", kind: .folder)
+        r.absorb(MapNode(name: "Documents", path: "/Users/me/Documents", kind: .folder, status: .skipped(.stalled)))
+        r.absorb(MapNode(name: "clienteX", path: "/Users/me/clienteX", kind: .folder, status: .skipped(.stalled)))
+        r.absorb(MapNode(name: "CloudStorage", path: "/Users/me/Library/CloudStorage", kind: .folder,
+                         status: .skipped(.cloud)))
+        r.absorb(MapNode(name: "Projects", path: "/Users/me/Projects", kind: .folder, bytes: 3_000_000_000))
+        var t = MapTally(enumerated: 10, dirs: 4, files: 6)
+        t.cloneSharedBytes = 2_500_000_000
+        let report = MapReport(scope: .home, seconds: 42, tally: t, root: r, home: "/Users/me")
+        let p = report.parameters
+        XCTAssertEqual(p["scope"], "home")
+        XCTAssertEqual(p["state"], "incomplete")
+        XCTAssertEqual(p["reason"], "cloud,stalled")
+        XCTAssertEqual(p["list"], "Documents,other")
+        XCTAssertEqual(p["mode"], "lt60s")
+        XCTAssertEqual(report.metrics["gb_clones"], 2.5)
+        XCTAssertEqual(report.gb, 3)
+        for (k, v) in p {
+            XCTAssertFalse(v.contains("/") || v.contains("~") || v.contains("@"), "\(k)=\(v)")
+            XCTAssertLessThanOrEqual(v.count, 100)
+            XCTAssertFalse(v.contains("clienteX"), "nome de pasta do usuário não sai")
+        }
+    }
+
+    // MARK: 2.1.1: o mapa fica salvo
+
+    /// A última medição volta do disco igual: ao abrir o app, o mapa aparece na
+    /// hora em vez de medir de novo.
+    func testSavedMapComesBackTheSame() throws {
+        var r = MapNode(name: "Disco", path: "/", kind: .folder)
+        r.floor = 1
+        var users = MapNode(name: "Users", path: "/Users", kind: .folder)
+        users.floor = 1
+        users.absorb(MapNode(name: "me", path: "/Users/me", kind: .folder, bytes: 500, files: 9))
+        users.absorb(MapNode(name: "CloudStorage", path: "/Users/me/Library/CloudStorage", kind: .folder,
+                             status: .skipped(.cloud)))
+        r.absorb(users)
+        r.absorb(MapNode(name: "macOS", path: DiskMapPlan.systemSlicePath, kind: .systemVolume, bytes: 300))
+        var t = MapTally(enumerated: 12, dirs: 4, files: 8)
+        t.cloneSharedBytes = 77
+        let v = DiskVolumes(name: "Disco", system: 300, data: 900, swap: 0, containerUsed: 1200, containerTotal: 5000)
+        let snap = MapSnapshot(root: r, tally: t, at: Date(timeIntervalSince1970: 1_800_000_000), volumes: v)
+        let dir = root.appendingPathComponent("store")
+        MapStore.save(snap, scope: .disk, in: dir)
+
+        let back = try XCTUnwrap(MapStore.load(.disk, in: dir))
+        XCTAssertEqual(back.tally, t)
+        XCTAssertEqual(back.volumes, v)
+        XCTAssertEqual(back.at, snap.at)
+        XCTAssertEqual(back.root.bytes, r.bytes)
+        XCTAssertEqual(back.root.find("/Users/me")?.files, 9)
+        XCTAssertEqual(back.root.find("/Users/me/Library/CloudStorage")?.status, .skipped(.cloud))
+        XCTAssertEqual(back.root.find(DiskMapPlan.systemSlicePath)?.isVolumeSlice, true)
+        XCTAssertNil(MapStore.load(.home, in: dir), "cada escopo no seu arquivo")
+    }
+
+    /// Arquivo de outro formato (ou estragado) é ignorado: o mapa mede de novo.
+    func testSavedMapOfAnotherFormatIsIgnored() throws {
+        let dir = root.appendingPathComponent("store")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let old = try XCTUnwrap((Data(#"{"version": 0, "snapshot": {}}"#.utf8) as NSData).compressed(using: .lzfse))
+        try (old as Data).write(to: MapStore.url(.home, in: dir))
+        XCTAssertNil(MapStore.load(.home, in: dir))
+        try Data("não é json".utf8).write(to: MapStore.url(.disk, in: dir))
+        XCTAssertNil(MapStore.load(.disk, in: dir))
+        XCTAssertTrue(MapStore.loadAll(in: root.appendingPathComponent("nada")).isEmpty)
+    }
+
     /// `harbofly map /tmp` dava "Zero KB" com a conta fechada: o caminho perdia o
     /// /private e o mapa media o link.
     func testCLIPathKeepsThePrivatePrefix() {
