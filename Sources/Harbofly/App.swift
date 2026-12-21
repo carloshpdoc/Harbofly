@@ -4273,14 +4273,18 @@ struct ContentView: View {
                     Text(L10n.quickCleanSub).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
-                Button(L10n.quickCleanButton(fmt(safeBytes))) {
-                    Analytics.quickClean("clicked")
-                    selection = Set(safeTargets.map { $0.id })
-                    startDeleteConfirmation(source: .quick)
-                }
-                .buttonStyle(.borderedProminent).tint(.green)
+                Spacer(minLength: 0)
             }
+            // Embaixo e na largura toda: ao lado do texto o rótulo saía cortado
+            // ("Liberar 17,…") na coluna de `inspectorWidth`, nos 7 idiomas.
+            Button {
+                Analytics.quickClean("clicked")
+                selection = Set(safeTargets.map { $0.id })
+                startDeleteConfirmation(source: .quick)
+            } label: {
+                Text(L10n.quickCleanButton(fmt(safeBytes))).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent).tint(.green)
             // Confiança antes do clique: o que exatamente sai, item a item.
             Button {
                 withAnimation(.easeInOut(duration: 0.15)) { quickCleanListOpen.toggle() }
