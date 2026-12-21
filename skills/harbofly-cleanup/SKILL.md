@@ -29,6 +29,12 @@ matches the installed version.
   build) and **always moves items to the Trash** — recoverable until emptied.
   The 🟡 caution and 🔵 info tiers are never touched by the CLI; those need the
   app UI.
+- 🔵 info includes folders of 1 GB or more that git ignores inside a project and
+  that are not a known build (`"gitIgnored": true`: logs, downloads, datasets).
+  They may be the user's data: report them, never delete them on your own.
+- 🟣 watched are folders the user chose to track in the app. Read-only; `clean` skips
+  them, what contains them and what is inside. The same
+  folder can also appear in another tier, so don't add watched to the totals.
 - Safe also covers known tool leftovers in `/tmp` and `$TMPDIR` idle for 3+ days
   (Xcode `-derivedDataPath` builds, Maestro runners, pytest temp roots, Node/V8
   compile caches, and the per-session `cursor-sandbox-cache` folders Cursor
@@ -156,7 +162,7 @@ harbofly version
 }
 ```
 
-`tier` is `safe` | `caution` | `info`. `staleDays`, `unsavedWork`, `docker`,
+`tier` is `safe` | `caution` | `info` | `watched`. `staleDays`, `unsavedWork`, `docker`,
 `gitgc`, `worktree`, and `pending` are present only when relevant. `worktree`
 marks a git worktree (🟡 when removable with `git worktree remove`, ℹ️ when
 locked or holding pending files); `pending` says what blocks its removal.

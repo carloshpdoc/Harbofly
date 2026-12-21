@@ -115,7 +115,8 @@ install per agent.
 - **Risk tiers:**
   - 🟢 **Safe**: regenerates itself on the next build.
   - 🟡 **Caution**: rebuilds, but it costs (recompiling from scratch, re-downloading device symbols).
-  - 🔵 **Informative**: large folders it shows just so you know where the space is, but **never deletes** (CoreSimulator, Application Support, Downloads).
+  - 🔵 **Informative**: large folders it shows just so you know where the space is, but **never deletes** (CoreSimulator, Application Support, Downloads, and folders of 1 GB or more that git ignores inside a project and are not a known build: logs, downloads, datasets).
+  - 🟣 **Watched**: folders you pick with **Watch folder…** (or **Watch** on an informative item). They stay in their own section with their size and how much it changed in the week. Cleanup refuses to delete a watched folder or anything that contains it; auto-clean and `harbofly clean` also skip what is inside.
 - **Trash-first by default**: restorable. **Permanent delete** exists, but it's opt-in and you confirm first.
 - **Each item shows** its name, full path, and what it is.
 - **"Select safe"** checks the whole safe tier at once.
@@ -156,7 +157,7 @@ Since it's a tool that deletes files, it's built to be trustworthy:
 | `~/.local/share/claude/versions`, `cursor-agent/versions` (also the Cursor app's own copy), `~/.codex/…/releases` | 🟢 | Old AI agent versions (not the active, newest or in-use ones) |
 | `~/.nvm`, `~/.local/share/mise`, `~/.pyenv`, `~/.local/share/uv/python` | 🟡 | Runtime versions superseded in the same series |
 
-**Informative (read-only, never deleted):** `Library/Developer/CoreSimulator`, `Library/Application Support`, `Downloads`.
+**Informative (read-only, never deleted):** `Library/Developer/CoreSimulator`, `Library/Application Support`, `Downloads`, and folders of 1 GB or more ignored by git in your projects.
 
 Items under 10 MB are ignored to reduce noise. The targets live in `scanDevelopment()`, `scanLibrary()` and `scanInfo()` in `Sources/Harbofly/App.swift`, easy to tweak.
 

@@ -137,6 +137,9 @@ enum Prefs {
     /// (caminhos). As detectadas sozinhas não são gravadas: ver DevRoots.
     static let projectFoldersAdded = "projectFoldersAdded"
     static let projectFoldersExcluded = "projectFoldersExcluded"
+    /// Pastas que o usuário observa na limpeza e as medições delas (WatchedFolders).
+    static let watchedFolders = "watchedFolders"
+    static let watchedSamples = "watchedSamples"
     /// Worktree "parada" = removível e sem nenhum arquivo tocado há N dias.
     /// Vale pro lembrete e pra remoção automática.
     static let worktreeIdleDays = "worktreeIdleDays"
@@ -157,9 +160,11 @@ enum Tier: String {
     case safe = "Seguro (regenera sozinho)"
     case caution = "Cuidado (recria, mas custa)"
     case info = "Informativo (só leitura)"
+    /// Pastas que o usuário escolheu observar: só medidas, nunca apagadas.
+    case watched = "Observada (só leitura)"
 
-    /// Tier informativo: mostrado só pra ciência, o app nunca apaga.
-    var isReadOnly: Bool { self == .info }
+    /// Tier informativo e observadas: mostrados só pra ciência, o app nunca apaga.
+    var isReadOnly: Bool { self == .info || self == .watched }
 
     /// Chave estável (não localizada) pra persistir o estado recolhido.
     var key: String {
@@ -167,6 +172,7 @@ enum Tier: String {
         case .safe: return "safe"
         case .caution: return "caution"
         case .info: return "info"
+        case .watched: return "watched"
         }
     }
 }
@@ -259,6 +265,13 @@ struct CleanTarget: Identifiable {
     /// Build artifact dentro de um projeto (scanner de desenvolvimento, em
     /// qualquer DevRoot): o auto-clean só leva de projeto parado.
     var isProjectArtifact = false
+    /// Pasta grande ignorada pelo git dentro de um projeto, que não é build
+    /// conhecido (saída de script, download, dado): só informa.
+    var isGitIgnored = false
+
+    /// Chave para tirar repetidos: a pasta observada é outra linha, mesmo
+    /// quando a limpeza já lista o mesmo caminho em outra seção.
+    var dedupeKey: String { tier == .watched ? "watched:" + url.path : url.path }
 }
 
 func fmt(_ bytes: Int64) -> String {
@@ -376,6 +389,17 @@ private final class ScanResults: @unchecked Sendable {   // todo estado passa pe
     var all: [CleanTarget] { lock.lock(); defer { lock.unlock() }; return slots.flatMap { $0 } }
 }
 
+/// Um resultado por índice, escrito de threads paralelas (concurrentPerform) e
+/// lido depois de todas terminarem, ou entregue à main thread.
+final class Slots<T>: @unchecked Sendable {   // todo estado passa pelo lock
+    private let lock = NSLock()
+    private var values: [T?]
+    init(count: Int) { values = Array(repeating: nil, count: count) }
+    func set(_ i: Int, _ v: T?) { lock.lock(); values[i] = v; lock.unlock() }
+    func get(_ i: Int) -> T? { lock.lock(); defer { lock.unlock() }; return values[i] }
+    var all: [T] { lock.lock(); defer { lock.unlock() }; return values.compactMap { $0 } }
+}
+
 /// Roda `/usr/bin/git` e devolve o stdout (nil se o git faltar ou falhar).
 /// Local, sem rede. Função livre (sem `self`) pra ser chamada também de dentro
 /// do closure `[weak self]` do delete().
@@ -488,6 +512,33 @@ final class DiskScanner: ObservableObject {
 
     @Published var targets: [CleanTarget] = []
     @Published var scanning = false
+    /// Pasta observada acrescentada durante um scan: o scan leu a lista antes,
+    /// então as observadas são medidas de novo quando ele termina.
+    private var watchedDirty = false
+
+    /// Tira as observadas que o usuário removeu enquanto a medição rodava.
+    static func stillWatched(_ targets: [CleanTarget], paths: [String]) -> [CleanTarget] {
+        targets.filter { $0.tier != .watched || paths.contains($0.url.path) }
+    }
+
+    /// Mede só as pastas observadas e troca as linhas delas na lista.
+    func refreshWatched() {
+        // scanProgress sem scanning = o watchdog liberou a tela, mas o scan antigo
+        // ainda vai trocar a lista inteira quando terminar.
+        if scanning || scanProgress != nil { watchedDirty = true }
+        guard !scanning else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let box = Slots<[CleanTarget]>(count: 1)
+            box.set(0, self.scanWatched())
+            DispatchQueue.main.async {
+                guard !self.scanning else { self.watchedDirty = true; return }
+                self.targets.removeAll { $0.tier == .watched }
+                self.targets += Self.stillWatched(box.get(0) ?? [], paths: WatchedFolders.paths())
+                self.targets.sort { $0.bytes > $1.bytes }
+            }
+        }
+    }
     /// Etapas concluídas/total do scan em andamento; nil quando não há scan.
     /// Continua visível se o watchdog liberou a UI e uma etapa lenta ainda roda.
     @Published var scanProgress: (done: Int, total: Int)?
@@ -669,8 +720,9 @@ final class DiskScanner: ObservableObject {
             let found = self.collectAll(timings: timings) { batch in
                 DispatchQueue.main.async {
                     guard self.scanGeneration == gen else { return }   // rescan/limpeza começou outro
-                    var seen = Set(self.targets.map { $0.url.path })
-                    self.targets += batch.filter { seen.insert($0.url.path).inserted }
+                    var seen = Set(self.targets.map(\.dedupeKey))
+                    self.targets += Self.stillWatched(batch, paths: WatchedFolders.paths())
+                        .filter { seen.insert($0.dedupeKey).inserted }
                     self.targets.sort { $0.bytes > $1.bytes }
                     if self.freeBytes == 0 { self.freeBytes = free; self.totalBytes = total }
                 }
@@ -702,12 +754,16 @@ final class DiskScanner: ObservableObject {
                 self.totalBytes = total
                 var merged = found
                 for i in merged.indices {
-                    if let note = growth.notes[merged[i].url.path] { merged[i].growthNote = note }
+                    // A observada tem o selo próprio (variação da semana).
+                    if merged[i].tier != .watched, let note = growth.notes[merged[i].url.path] {
+                        merged[i].growthNote = note
+                    }
                 }
-                self.targets = growth.standalone + merged
+                self.targets = growth.standalone + Self.stillWatched(merged, paths: WatchedFolders.paths())
                 self.growthCount = growth.standalone.count + growth.notes.count
                 self.lastScan = Date()
                 self.scanning = false
+                if self.watchedDirty { self.watchedDirty = false; self.refreshWatched() }
                 self.checkLowSpaceNotification()
                 self.checkWorktreeReminder()
                 let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
@@ -802,13 +858,17 @@ final class DiskScanner: ObservableObject {
             var wtFreed: Int64 = 0
             var tempTrashedBytes: Int64 = 0   // temporário sempre vai pra Lixeira, mesmo no modo permanente
             let excludedFolders = DevRoots.excludedPaths(.standard)
+            let watched = WatchedFolders.paths()   // lidas agora, não no scan
             for item in deletable {
                 var ok = false
                 var gone = false      // path já não existe: benigno, não é falha
                 var itemFreed = item.bytes   // gitGC sobrescreve com o liberado medido
                 var refusal: String? = nil   // motivo que o git deu ao recusar (worktree)
                 var rowNote: String? = nil   // motivo da recusa, já em texto, pra mostrar na linha
-                if item.isDocker {
+                if WatchedFolders.blocksDelete(item, watched: watched) {
+                    rowNote = L10n.watchedProtected
+                    if firstReason == nil { firstReason = "watched"; firstFailedCategory = item.category }
+                } else if item.isDocker {
                     // Docker não vai pra Lixeira: sempre prune (irreversível),
                     // independente do toggle permanente/Lixeira.
                     ok = DockerEngine.prune()
@@ -835,6 +895,9 @@ final class DiskScanner: ObservableObject {
                         ok = r.ok
                         itemFreed = 0
                         if !ok { refusal = r.err }
+                    } else if let data = Self.ignoredDataPending(item.url) {
+                        // O git remove arquivo ignorado sem avisar e sem Lixeira: mede de novo agora.
+                        refusal = data
                     } else {
                         let r = runGitResult(["-C", repo.path, "worktree", "remove", item.url.path])
                         // Prova é a pasta ter sumido, não só o exit code.
@@ -1008,13 +1071,16 @@ final class DiskScanner: ObservableObject {
         // de nuvem; por último os suscetíveis a wedge (esses com teto).
         let jobs: [ScanJob] = [
             ("development", scanDevelopment, false), ("derived_data", scanDerivedData, false),
+            ("watched", scanWatched, false),
             ("library", scanLibrary, false), ("docker", scanDocker, false),
             ("cache_home", scanCacheHome, false), ("stray_git", scanStrayGit, false),
             ("updater_caches", scanAppUpdaterCaches, false), ("agent_versions", scanAgentVersions, false),
             ("runtime_versions", scanRuntimeVersions, false),
             ("device_support", scanDeviceSupportVersions, false),
             ("orphaned_leftovers", scanOrphanedLeftovers, false), ("git_bloat", scanGitBloat, false),
-            ("worktrees", scanWorktrees, false), ("trash", scanTrash, false),
+            // git_ignored depois de worktrees: no mesmo caminho, vale a worktree.
+            ("worktrees", scanWorktrees, false), ("git_ignored", scanGitIgnored, false),
+            ("trash", scanTrash, false),
             ("temp_files", scanTempFiles, false),
             ("vm_disks", scanVMDisks, false), ("unrecognized_caches", scanUnrecognizedCaches, false),
             ("orphaned_app_data", scanOrphanedAppData, true), ("info", scanInfo, true),
@@ -1025,7 +1091,8 @@ final class DiskScanner: ObservableObject {
         // Dedupe por path: scanners podem se sobrepor (ex.: órfão curado vs
         // generalizado no mesmo bundle-id). Mantém a primeira ocorrência.
         var seen = Set<String>()
-        found = found.filter { seen.insert($0.url.path).inserted }
+        found = found.filter { seen.insert($0.dedupeKey).inserted }
+        found = Self.reconcileGitIgnored(found)
         found.sort { $0.bytes > $1.bytes }
         return found
     }
@@ -1089,7 +1156,9 @@ final class DiskScanner: ObservableObject {
 
     /// Igual ao size(of:), mas no mesmo walk captura o mtime mais recente
     /// (arquivo mais novo dentro do alvo) — custo ~zero, é o mesmo getattr.
-    private func size(of url: URL, newest: inout Date?) -> Int64 {
+    private func size(of url: URL, newest: inout Date?) -> Int64 { Self.size(of: url, newest: &newest) }
+
+    private static func size(of url: URL, newest: inout Date?) -> Int64 {
         let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .contentModificationDateKey]
         guard let en = FileManager.default.enumerator(
             at: url, includingPropertiesForKeys: keys, options: []
@@ -1307,6 +1376,79 @@ final class DiskScanner: ObservableObject {
             }
         }
         return sized.compactMap { $0 }
+    }
+
+    /// Pastas grandes ignoradas pelo git nos projetos (ver GitIgnored.swift).
+    /// O git roda em paralelo por repo; a medição também.
+    private func scanGitIgnored() -> [CleanTarget] {
+        let excluded = DevRoots.excludedPaths(.standard)
+        let repos = Self.gitRepos(in: DevRoots.existing(home: home), excluded: excluded)
+        let perRepo = Slots<(repo: URL, dirs: [URL])>(count: repos.count)
+        DispatchQueue.concurrentPerform(iterations: repos.count) { i in
+            perRepo.set(i, (repos[i], Self.ignoredDirectories(in: repos[i]) ?? []))
+        }
+        var owners: [String: URL] = [:]
+        for r in perRepo.all { for d in r.dirs { owners[d.path] = r.repo } }
+        let owner = owners
+        let candidates = Self.gitIgnoredCandidates(perRepo.all.flatMap(\.dirs), excluded: excluded)
+        let sized = Slots<CleanTarget>(count: candidates.count)
+        DispatchQueue.concurrentPerform(iterations: candidates.count) { i in
+            let item = candidates[i]
+            var newest: Date? = nil
+            let b = size(of: item, newest: &newest)
+            guard b >= Self.gitIgnoredMinBytes, let repo = owner[item.path] else { return }
+            let rel = String(item.path.dropFirst(repo.path.count + 1))
+            var t = CleanTarget(url: item, label: "\(repo.lastPathComponent)/\(rel)",
+                                detailKey: \.gitIgnoredDetail, tier: .info, bytes: b, lastModified: newest,
+                                categoryOverride: "git_ignored")
+            t.isGitIgnored = true
+            sized.set(i, t)
+        }
+        return sized.all
+    }
+
+    /// Teto por pasta observada: uma pasta enorme ou na nuvem não pode prender
+    /// o scan. Abaixo do watchdog (scanStageStallSeconds), que vale pra etapa.
+    static let watchedFolderTimeout: TimeInterval = 15
+
+    /// Pastas que o usuário observa: medidas inteiras, com a variação da semana.
+    /// Se a medida não termina a tempo, mostra a última conhecida e diz isso.
+    private func scanWatched() -> [CleanTarget] {
+        let paths = WatchedFolders.paths()
+        let rows = Slots<CleanTarget>(count: paths.count)
+        DispatchQueue.concurrentPerform(iterations: paths.count) { i in
+            let url = URL(fileURLWithPath: paths[i], isDirectory: true)
+            // Com a pasta de cima: "logs" sozinho não diz de qual projeto é.
+            let parent = url.deletingLastPathComponent().lastPathComponent
+            var t = CleanTarget(url: url, label: "\(parent)/\(url.lastPathComponent)", detailKey: \.watchedDetail,
+                                tier: .watched, bytes: 0, categoryOverride: "watched")
+            // O teste de existência também tem teto: num servidor que caiu, trava.
+            let measured: (found: Bool, bytes: Int64, newest: Date?)? = bounded(Self.watchedFolderTimeout) {
+                guard FileManager.default.fileExists(atPath: url.path) else { return (false, 0, nil) }
+                var newest: Date? = nil
+                let b = Self.size(of: url, newest: &newest)
+                return (true, b, newest)
+            }
+            if let (found, b, newest) = measured {
+                guard found else {
+                    t.detailOverride = L10n.watchedMissing
+                    rows.set(i, t)
+                    return
+                }
+                t.bytes = b
+                t.lastModified = newest
+                if let c = WatchedFolders.record(url.path, bytes: b) {
+                    t.growthNote = c.delta > 0 ? L10n.growthBadgeGrew(size: fmt(c.delta), days: c.days)
+                                               : L10n.watchedShrank(size: fmt(-c.delta), days: c.days)
+                }
+            } else {
+                let last = WatchedFolders.lastKnown(url.path)
+                t.bytes = last?.bytes ?? 0
+                t.detailOverride = L10n.watchedTooSlow(last.map { relativeAge(Date(timeIntervalSince1970: $0.at)) })
+            }
+            rows.set(i, t)
+        }
+        return rows.all
     }
 
     /// DerivedData quebrado por projeto (em vez de um blob único): cada
@@ -2017,6 +2159,19 @@ final class DiskScanner: ObservableObject {
         return out
     }
 
+    /// Pasta grande ignorada pelo git, que não é build conhecido, dentro da
+    /// worktree: remover levaria sem Lixeira. Devolve o motivo, já em texto; nil =
+    /// nada grande. Se o git não responde, é motivo também (falha fechado).
+    static func ignoredDataPending(_ wt: URL, minBytes: Int64 = gitIgnoredMinBytes) -> String? {
+        guard let dirs = ignoredDirectories(in: wt) else { return L10n.worktreeUnknown }
+        for d in gitIgnoredCandidates(dirs, excluded: []) {
+            var newest: Date? = nil
+            let b = size(of: d, newest: &newest)
+            if b >= minBytes { return L10n.worktreeIgnoredPending(String(d.path.dropFirst(wt.path.count + 1)), size: fmt(b)) }
+        }
+        return nil
+    }
+
     /// Decide se a worktree vira ação (🟡) ou fica informativa, com o motivo.
     private func classifyWorktree(_ wt: URL, repo: URL, branch: String?, locked: Bool,
                                   bytes: Int64, newest: Date?) -> CleanTarget {
@@ -2044,6 +2199,8 @@ final class DiskScanner: ObservableObject {
             return info(\.worktreeDirty, unsaved: true,
                         pending: L10n.worktreePending(path, isNew: isNew, more: lines.count - 1))
         }
+        // `git status` não mostra o ignorado, e o `worktree remove` o apaga de vez.
+        if let data = Self.ignoredDataPending(wt) { return info(\.worktreeIgnoredData, pending: data) }
         return CleanTarget(url: wt, label: label, detailKey: \.worktreeRemovable, tier: .caution,
                            bytes: bytes, lastModified: newest, isWorktree: true,
                            worktreeRepo: repo, worktreeBranch: branch, worktreeLocalCommits: local)
@@ -2184,7 +2341,9 @@ final class DiskScanner: ObservableObject {
         var repURL: [String: URL] = [:]
         var repBytes: [String: Int64] = [:]
         var itemCount: [String: Int] = [:]
-        for t in found {
+        // Observadas têm o selo próprio; ignoradas pelo git são uma por pasta de
+        // usuário, e somadas numa categoria só dariam um alerta sem dono.
+        for t in found where t.tier != .watched && !t.isGitIgnored {
             current[t.category, default: 0] += t.bytes
             itemCount[t.category, default: 0] += 1
             if t.bytes > (repBytes[t.category] ?? 0) { repBytes[t.category] = t.bytes; repURL[t.category] = t.url }
@@ -2405,7 +2564,9 @@ final class DiskScanner: ObservableObject {
         let devRoots = DevRoots.existing(home: home)
         // Lidas agora, não no scan: o usuário pode ter tirado uma pasta no meio.
         let excludedFolders = DevRoots.excludedPaths(d)
+        let watched = WatchedFolders.paths()
         let cleanable = targets.filter { t in
+            guard !WatchedFolders.blocksAutomatic(t, watched: watched) else { return false }
             guard t.tier == .safe, !t.isDocker, !t.isGitGC, !t.isWorktree else { return false }
             // Sobra de build/teste no /tmp custa refazer: fora do escopo "só caches".
             if t.isTemp { return scope != "caches" }
@@ -2432,7 +2593,8 @@ final class DiskScanner: ObservableObject {
         let days = worktreeIdleDays
         let worktrees = d.bool(forKey: Prefs.autoCleanWorktrees)
             ? targets.filter { t in
-                guard t.isWorktree, t.tier == .caution else { return false }
+                guard t.isWorktree, t.tier == .caution,
+                      !WatchedFolders.blocksAutomatic(t, watched: watched) else { return false }
                 return t.worktreePrune || (t.isIdleWorktree(days: days) && t.worktreeLocalCommits == 0)
             }
             : []
@@ -3012,6 +3174,9 @@ struct ContentView: View {
     /// Pastas de projeto: lidas ao abrir a janela e os Ajustes.
     @State private var projectFolders: [DevRoots.Folder] = []
     @State private var projectFoldersChanged = false
+    /// Pastas observadas (espelho de WatchedFolders, pra a tela reagir).
+    @State private var watchedPaths: [String] = WatchedFolders.paths()
+    @State private var watchedNotice: String? = nil
     @State private var projectFolderRefused = false
     @State private var feedbackText = ""
     @State private var feedbackContact = ""
@@ -3075,6 +3240,7 @@ struct ContentView: View {
     }
     private var cautionTargets: [CleanTarget] { scanner.targets.filter { $0.tier == .caution } }
     private var infoTargets: [CleanTarget] { scanner.targets.filter { $0.tier == .info } }
+    private var watchedTargets: [CleanTarget] { scanner.targets.filter { $0.tier == .watched } }
     private var freeRatio: Double {
         scanner.totalBytes > 0 ? Double(scanner.freeBytes) / Double(scanner.totalBytes) : 1
     }
@@ -3812,6 +3978,7 @@ struct ContentView: View {
                 let safe = sortedTargets(safeTargets.filter(matchesQuery))
                 let caution = sortedTargets(cautionTargets.filter(matchesQuery))
                 let info = sortedTargets(infoTargets.filter(matchesQuery))
+                let watched = sortedTargets(watchedTargets.filter(matchesQuery))
                 HStack(spacing: 6) {
                     Text(L10n.sortBy).font(.caption).foregroundStyle(.secondary)
                     Picker("", selection: $cleanerSort) {
@@ -3834,11 +4001,12 @@ struct ContentView: View {
                 ScrollView {
                     // Cabeçalho do grupo fica preso no topo enquanto os itens dele rolam.
                     LazyVStack(alignment: .leading, spacing: 6, pinnedViews: [.sectionHeaders]) {
-                        if safe.isEmpty && caution.isEmpty && info.isEmpty {
+                        if safe.isEmpty && caution.isEmpty && info.isEmpty && watched.isEmpty {
                             Text(L10n.nothingFound).font(.callout).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, minHeight: 120)
                         }
-                        let byTier: [Tier: [CleanTarget]] = [.safe: safe, .caution: caution, .info: info]
+                        let byTier: [Tier: [CleanTarget]] = [.safe: safe, .caution: caution, .info: info,
+                                                             .watched: watched]
                         ForEach(orderedTiers, id: \.self) { tier in
                             let items = byTier[tier] ?? []
                             if !items.isEmpty {
@@ -3846,7 +4014,7 @@ struct ContentView: View {
                                 // recolhido (sem itens) também ficava preso e encavalava.
                                 if isExpanded(tier) {
                                     Section {
-                                        ForEach(items) { tier == .info ? AnyView(infoRow($0)) : AnyView(row($0)) }
+                                        ForEach(items) { tier.isReadOnly ? AnyView(infoRow($0)) : AnyView(row($0)) }
                                     } header: {
                                         tierHeader(tierTitle(tier), tier, items)
                                             .background(Color(nsColor: .windowBackgroundColor))   // opaco
@@ -3926,6 +4094,7 @@ struct ContentView: View {
         case .safe: return L10n.tierSafe
         case .caution: return L10n.tierCaution
         case .info: return L10n.tierInfo
+        case .watched: return L10n.tierWatched
         }
     }
 
@@ -3933,7 +4102,7 @@ struct ContentView: View {
     /// desconhecida é descartada e tier ausente volta na ordem padrão, então uma
     /// preferência corrompida nunca some com uma seção.
     private var orderedTiers: [Tier] {
-        let all: [Tier] = [.safe, .caution, .info]
+        let all: [Tier] = [.safe, .caution, .info, .watched]
         var out: [Tier] = []
         for key in tierOrder.split(separator: ",").map(String.init) {
             if let t = all.first(where: { $0.key == key }), !out.contains(t) { out.append(t) }
@@ -4420,8 +4589,8 @@ struct ContentView: View {
 
     private func infoRow(_ t: CleanTarget) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "info.circle")
-                .font(.title3).foregroundStyle(.blue)
+            Image(systemName: t.tier == .watched ? "eye" : "info.circle")
+                .font(.title3).foregroundStyle(t.tier == .watched ? Color.purple : Color.blue)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(t.displayLabel).font(.headline).lineLimit(1)
@@ -4434,6 +4603,10 @@ struct ContentView: View {
                     .lineLimit(1).truncationMode(.middle)
                 Text(t.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 if let g = t.growthNote { growthBadge(g) }
+                if t.tier == .watched || t.isGitIgnored, let m = t.lastModified {
+                    Label(L10n.watchedLastChange(relativeAge(m)), systemImage: "clock")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if t.isWorktree {
                     if let m = t.lastModified {
                         Label(relativeAge(m), systemImage: "clock")
@@ -4457,6 +4630,7 @@ struct ContentView: View {
                         }
                         .buttonStyle(.plain).foregroundStyle(.blue)
                     }
+                    watchButton(t)
 
                     // Ação especial do CoreSimulator: 1 clique arma, 2º executa
                     // (simctl delete unavailable é irreversível).
@@ -4777,6 +4951,7 @@ struct ContentView: View {
                         if !scanner.worktreeUndo.isEmpty { worktreeUndoBanner }
                         if showQuickClean { quickCleanBanner }
                         projectFoldersCard
+                        watchedFoldersCard
                         autoCleanStatus
                             .padding(10)
                             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
@@ -4867,6 +5042,94 @@ struct ContentView: View {
     private func tildePath(_ path: String) -> String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return path == home || path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
+
+    /// "Observar" numa pasta informativa / "Parar de observar" numa observada.
+    /// Arquivo solto e a linha do purgeable (aponta pra home) não têm o botão.
+    @ViewBuilder private func watchButton(_ t: CleanTarget) -> some View {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        if t.tier == .watched {
+            Button { stopWatching(t.url.path) } label: {
+                Label(L10n.watchedStop, systemImage: "eye.slash").font(.caption)
+            }
+            .buttonStyle(.plain).foregroundStyle(.blue)
+        } else if t.tier == .info, !t.isWorktree, WatchedFolders.isAllowed(t.url, home: home),
+                  !watchedPaths.contains(t.url.resolvingSymlinksInPath().path) {
+            Button { watch([t.url], from: "row") } label: {
+                Label(L10n.watchedStart, systemImage: "eye").font(.caption)
+            }
+            .buttonStyle(.plain).foregroundStyle(.blue)
+        }
+    }
+
+    private func watch(_ urls: [URL], from: String) {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        var notice: String? = nil
+        var added = 0, duplicate = false
+        for u in urls {
+            switch WatchedFolders.add(u, home: home) {
+            case .added: added += 1
+            case .duplicate: duplicate = true
+            case .refused: notice = L10n.watchedRefused
+            case .full: notice = L10n.watchedFull(WatchedFolders.maxFolders)
+            }
+        }
+        watchedNotice = notice
+        watchedPaths = WatchedFolders.paths()
+        Analytics.uiChanged(kind: "watched_folders", value: added > 0 ? "added" : (notice == nil && duplicate ? "duplicate" : "refused"), method: from)
+        if added > 0 { scanner.refreshWatched() }
+    }
+
+    private func stopWatching(_ path: String) {
+        WatchedFolders.remove(path)
+        watchedPaths = WatchedFolders.paths()
+        watchedNotice = nil
+        Analytics.uiChanged(kind: "watched_folders", value: "removed")
+        scanner.targets.removeAll { $0.tier == .watched && $0.url.path == path }
+    }
+
+    private func chooseWatchedFolders() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = L10n.watchedStart
+        guard panel.runModal() == .OK else { return }
+        watch(panel.urls, from: "card")
+    }
+
+    /// Pastas que o usuário quer acompanhar: escolhe aqui, aparecem numa seção
+    /// própria da lista, só com tamanho e quanto mudou na semana.
+    private var watchedFoldersCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "eye")
+                    .font(.system(size: 14)).foregroundStyle(.purple)
+                    .frame(width: 28, height: 28)
+                    .background(Color.purple.opacity(0.15), in: RoundedRectangle(cornerRadius: 7))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.watchedLabel).font(.callout.bold())
+                    Text(L10n.watchedCardText).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !watchedPaths.isEmpty {
+                Text(watchedPaths.map { tildePath($0) }.joined(separator: "  ·  "))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(2).truncationMode(.middle)
+            }
+            if let watchedNotice {
+                Text(watchedNotice).font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button { chooseWatchedFolders() } label: {
+                Label(L10n.watchedAdd, systemImage: "plus").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered).tint(.purple)
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.10)))
     }
 
     /// Onde a limpeza procura builds, à vista: quem guarda os projetos fora de

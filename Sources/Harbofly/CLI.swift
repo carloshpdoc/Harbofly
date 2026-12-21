@@ -122,6 +122,7 @@ enum CLI {
                 if t.isDocker { row["docker"] = true }
                 if t.isGitGC { row["gitgc"] = true }
                 if t.isWorktree { row["worktree"] = true }
+                if t.isGitIgnored { row["gitIgnored"] = true }
                 if let p = t.worktreePending { row["pending"] = p }
                 return row
             }
@@ -161,6 +162,11 @@ enum CLI {
         if staleOnly {
             eligible = eligible.filter { ($0.staleDays ?? 0) >= Prefs.staleThresholdDays }
         }
+        // Pasta observada, o que a contém e o que está dentro dela ficam fora.
+        let watched = WatchedFolders.paths()
+        let kept = eligible.filter { WatchedFolders.blocksAutomatic($0, watched: watched) }
+        eligible.removeAll { WatchedFolders.blocksAutomatic($0, watched: watched) }
+        if !kept.isEmpty { print("note: \(kept.count) safe item(s) kept: they overlap folders you watch in the app.") }
         guard !eligible.isEmpty else {
             print("Nothing to clean.")
             return 0
@@ -744,7 +750,10 @@ enum CLI {
         Set DO_NOT_TRACK=1 or HARBOFLY_NO_ANALYTICS=1 to turn it off.
 
         Everything goes to the Trash (recoverable). 🟡 caution and 🔵 info tiers
-        are never touched by the CLI — use the app for those. `compare` refuses
+        are never touched by the CLI — use the app for those. `scan` also lists
+        🔵 folders of 1 GB+ that git ignores inside a project and are not a known
+        build (logs, downloads, datasets), and 🟣 folders you chose to watch in
+        the app. Both are read-only. `compare` refuses
         read-only, network and Time Machine volumes, and says so when a volume
         has no Trash.
         """)
@@ -776,10 +785,12 @@ enum CLI {
     }
 
     private static func tierEmoji(_ t: Tier) -> String {
-        switch t { case .safe: return "🟢"; case .caution: return "🟡"; case .info: return "🔵" }
+        switch t { case .safe: return "🟢"; case .caution: return "🟡"; case .info: return "🔵"; case .watched: return "🟣" }
     }
     private static func tierName(_ t: Tier) -> String {
-        switch t { case .safe: return "safe"; case .caution: return "caution"; case .info: return "info" }
+        switch t {
+        case .safe: return "safe"; case .caution: return "caution"; case .info: return "info"; case .watched: return "watched"
+        }
     }
     private static func relPath(_ url: URL) -> String {
         url.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")

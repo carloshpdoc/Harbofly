@@ -107,7 +107,8 @@ Instalou pelo DMG? Rode `/Applications/Harbofly.app/Contents/MacOS/Harbofly scan
 - **Tiers de risco:**
   - 🟢 **Seguro**: regenera sozinho no próximo build.
   - 🟡 **Cuidado**: recria, mas custa (recompilar do zero, re-baixar símbolos de device).
-  - 🔵 **Informativo**: pastas grandes que ele mostra só pra você saber onde o espaço está, mas **nunca apaga** (CoreSimulator, Application Support, Downloads).
+  - 🔵 **Informativo**: pastas grandes que ele mostra só pra você saber onde o espaço está, mas **nunca apaga** (CoreSimulator, Application Support, Downloads e pastas de 1 GB ou mais que o git ignora dentro de um projeto e não são um build conhecido: logs, downloads, datasets).
+  - 🟣 **Observadas**: pastas que você escolhe em **Observar pasta…** (ou em **Observar** num item informativo). Ficam numa seção própria, com o tamanho e quanto mudou na semana. A limpeza recusa apagar a pasta observada ou algo que a contenha; a automática e o `harbofly clean` também pulam o que está dentro.
 - **Vai pra Lixeira por padrão**: dá pra restaurar. **Excluir de vez** existe, mas é opt-in e você confirma antes.
 - **Cada item mostra** nome, caminho completo e o que é.
 - **"Selecionar seguros"** marca o tier seguro inteiro de uma vez.
@@ -148,7 +149,7 @@ Como é uma ferramenta que apaga arquivo, ela foi feita pra ser confiável:
 | `~/.local/share/claude/versions`, `cursor-agent/versions` (também a cópia do app Cursor), `~/.codex/…/releases` | 🟢 | Versões antigas de agentes de IA (não a ativa, a mais nova ou as em uso) |
 | `~/.nvm`, `~/.local/share/mise`, `~/.pyenv`, `~/.local/share/uv/python` | 🟡 | Versões de runtime superadas na mesma série |
 
-**Informativo (só leitura, nunca apaga):** `Library/Developer/CoreSimulator`, `Library/Application Support`, `Downloads`.
+**Informativo (só leitura, nunca apaga):** `Library/Developer/CoreSimulator`, `Library/Application Support`, `Downloads` e pastas de 1 GB ou mais ignoradas pelo git nos seus projetos.
 
 Itens abaixo de 10 MB são ignorados pra reduzir ruído. Os alvos ficam em `scanDevelopment()`, `scanLibrary()` e `scanInfo()` no `Sources/Harbofly/App.swift`, fáceis de ajustar.
 

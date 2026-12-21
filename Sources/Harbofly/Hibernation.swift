@@ -52,7 +52,9 @@ enum Hibernation {
 
     /// Artefato de build (do scanner de desenvolvimento) de projeto parado e
     /// sem trabalho não salvo.
-    static func eligible(_ t: CleanTarget, devRoot: URL, staleDays: Int = Prefs.staleThresholdDays) -> Bool {
+    static func eligible(_ t: CleanTarget, devRoot: URL, staleDays: Int = Prefs.staleThresholdDays,
+                         watched: [String] = WatchedFolders.paths()) -> Bool {
+        guard !WatchedFolders.blocksDelete(t, watched: watched) else { return false }
         guard t.tier == .safe, !t.unsavedWork, !t.isWorktree, !t.isGitGC, !t.isDocker,
               let days = t.staleDays, days >= staleDays else { return false }
         let root = devRoot.standardizedFileURL.path + "/"

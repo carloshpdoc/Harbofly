@@ -113,6 +113,8 @@ struct MapKnowledge {
     /// a pizza inteira de uma cor.
     init(_ targets: [CleanTarget] = [], home: String = NSHomeDirectory()) {
         entries = targets.compactMap {
+            // Observada é escolha do usuário, não algo que a limpeza sabe da pasta.
+            guard $0.tier != .watched else { return nil }
             let path = Self.normalize($0.url.path)
             guard path != "/", path != home, !home.hasPrefix(path + "/") else { return nil }
             return Entry(path: path, tier: $0.tier, bytes: $0.bytes, target: $0, own: $0.bytes)
@@ -126,7 +128,8 @@ struct MapKnowledge {
         for (i, e) in entries.enumerated() {
             if let p = parent(of: i) { inner[p] += e.bytes }
         }
-        for i in entries.indices where inner[i] > 0 && entries[i].bytes >= inner[i] {
+        // A ignorada pelo git já chega sem o que tem dentro (reconcileGitIgnored).
+        for i in entries.indices where inner[i] > 0 && entries[i].bytes >= inner[i] && !entries[i].target.isGitIgnored {
             entries[i].own = entries[i].bytes - inner[i]
         }
     }
@@ -192,7 +195,7 @@ enum MapPalette {
         switch tier {
         case .safe: return (0.20, 0.72, 0.36)
         case .caution: return (0.96, 0.76, 0.16)
-        case .info: return (0.30, 0.56, 0.92)
+        case .info, .watched: return (0.30, 0.56, 0.92)
         }
     }
     static func color(_ c: RGB, opacity: Double = 1) -> Color {
@@ -728,6 +731,7 @@ struct DiskMapView: View {
             case .safe: tier = L10n.tierSafe
             case .caution: tier = L10n.tierCaution
             case .info: tier = L10n.tierInfo
+            case .watched: tier = L10n.tierWatched
             }
             return "\(tier) · \(owner.target.displayLabel)"
         }
