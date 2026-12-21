@@ -15,10 +15,17 @@ Nasceu de uma dor real: um Mac de dev iOS/Android acumula dezenas de GB em build
 Grátis · Open source · Notarizado pela Apple · Foco em privacidade (analytics anônimo, sem conta, sem dado pessoal).
 
 <p align="center">
-  <img src="Assets/demo.gif" width="440" alt="Harbofly selecionando todos os itens seguros e liberando 85 GB em um clique" />
+  <img src="Assets/screenshot-map-pt.png" width="820" alt="Aba Mapa do Harbofly: gráfico em anéis com o que cada pasta ocupa, colorido pelo que é seguro limpar" />
 </p>
 <p align="center">
-  <sub>▶ Demo completo em <a href="https://harbofly.app">harbofly.app</a></sub>
+  <sub>O <b>Mapa</b>: o que ocupa seu espaço e o que disso é seguro limpar. Mais em <a href="https://harbofly.app">harbofly.app</a></sub>
+</p>
+
+<p align="center">
+  <img src="Assets/screenshot-watch-pt.png" width="820" alt="Aba Limpeza do Harbofly com uma pasta observada que cresceu 12,4 GB em 6 dias" />
+</p>
+<p align="center">
+  <sub><b>Pastas observadas</b>: escolha uma pasta e veja quanto ela mudou na semana. A limpeza não a apaga.</sub>
 </p>
 
 <p align="center">

@@ -15,10 +15,17 @@ It was born from a real pain: an iOS/Android dev Mac piles up tens of GB of buil
 Free · Open source · Apple-notarized · Privacy-first (anonymous analytics, no account, no personal data).
 
 <p align="center">
-  <img src="Assets/demo.gif" width="440" alt="Harbofly selecting all safe items and freeing 85 GB in one click" />
+  <img src="Assets/screenshot-map-en.png" width="820" alt="Harbofly's Map tab: a ring chart of what each folder takes, colored by what is safe to clean" />
 </p>
 <p align="center">
-  <sub>▶ Full demo at <a href="https://harbofly.app">harbofly.app</a></sub>
+  <sub>The <b>Map</b>: what takes your space, and what of it is safe to clean. More at <a href="https://harbofly.app">harbofly.app</a></sub>
+</p>
+
+<p align="center">
+  <img src="Assets/screenshot-watch-en.png" width="820" alt="Harbofly's Cleanup tab with a watched folder that grew 12.4 GB in 6 days" />
+</p>
+<p align="center">
+  <sub><b>Watched folders</b>: pick a folder and see how much it changed in the week. Cleanup won't delete it.</sub>
 </p>
 
 <p align="center">
